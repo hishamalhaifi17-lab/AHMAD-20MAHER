@@ -975,14 +975,6 @@
     <div class="card-title" style="justify-content:center;">تسجيل الدخول إلى النظام</div>
     <div id="loginErrorBox" class="error-banner hidden" style="margin-bottom:12px;"></div>
     <div style="display:flex; flex-direction:column; gap:12px;">
-      <div class="card" style="margin:0;">
-        <div class="card-title">إعداد اتصال Supabase</div>
-        <label for="supabaseUrlInput">رابط المشروع</label>
-        <input type="url" id="supabaseUrlInput" placeholder="https://project-id.supabase.co" autocomplete="url" />
-        <label for="supabaseKeyInput" style="margin-top:8px;">مفتاح anon / publishable</label>
-        <input type="password" id="supabaseKeyInput" placeholder="sb_publishable_..." autocomplete="off" />
-        <button type="button" class="btn-soft" style="margin-top:10px;" onclick="connectSupabase()">حفظ واختبار الاتصال</button>
-      </div>
       <div>
         <label>البريد الإلكتروني</label>
         <input type="email" id="loginEmail" placeholder="name@example.com" autocomplete="username" />
@@ -2158,7 +2150,6 @@
 
 <script>
   const STORAGE_KEY = 'hisham_full_clearance_accounting_v2';
-  const SB_CONFIG_KEY = 'hisham_sb_cfg_v1';
   const DEFAULT_SUPABASE_CONFIG = Object.freeze({
     url: 'https://xxtdmysfgcprqsyvkjnc.supabase.co',
     key: 'sb_publishable_IrIH0qFo1ZrX3pAzzOHEXQ_qJjXhRlJ'
@@ -2277,30 +2268,6 @@
     if (!response.ok) throw new Error(`تعذر الوصول إلى خدمة Supabase (HTTP ${response.status}).`);
   }
 
-  async function connectSupabase() {
-    try {
-      const cfg = {
-        url: document.getElementById('supabaseUrlInput').value.trim(),
-        key: document.getElementById('supabaseKeyInput').value.trim()
-      };
-      sbClient = null;
-      activeSupabaseConfig = null;
-      applySupabaseClient(cfg);
-      setConnectionStatus('جارٍ اختبار الاتصال…');
-      await testSupabaseConnection(cfg);
-      localStorage.setItem(SB_CONFIG_KEY, JSON.stringify(cfg));
-      setConnectionStatus('المشروع متاح. سجّل الدخول بحساب Auth نشط.');
-      showToast('تم حفظ إعدادات Supabase واختبار الاتصال');
-      return true;
-    } catch (error) {
-      sbClient = null;
-      activeSupabaseConfig = null;
-      setConnectionStatus(`فشل الاتصال: ${error.message || error}`);
-      showLoginError(error.message || 'تعذر الاتصال بـ Supabase');
-      return false;
-    }
-  }
-
   function getUserManagementErrorMessage(error) {
     const message = error?.message || String(error);
     if (/failed to send a request to the edge function|failed to fetch/i.test(message)) {
@@ -2334,38 +2301,11 @@
     setConnectionStatus(`متصل بـ Supabase — ${profile.email || authUser.email}`);
   }
 
-  async function initSupabaseFromStorage() {
+  async function initializeSupabaseConnection() {
     try {
-      let cfg = DEFAULT_SUPABASE_CONFIG;
-      try {
-        const storedConfig = JSON.parse(localStorage.getItem(SB_CONFIG_KEY) || 'null');
-        if (storedConfig && /^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/i.test(String(storedConfig.url || '').trim()) &&
-            String(storedConfig.key || '').trim()) {
-          cfg = {
-            url: String(storedConfig.url).trim().replace(/\/+$/, ''),
-            key: String(storedConfig.key).trim()
-          };
-        }
-      } catch {
-        localStorage.removeItem(SB_CONFIG_KEY);
-      }
-      document.getElementById('supabaseUrlInput').value = cfg.url || '';
-      document.getElementById('supabaseKeyInput').value = cfg.key || '';
-      applySupabaseClient(cfg);
+      applySupabaseClient(DEFAULT_SUPABASE_CONFIG);
       setConnectionStatus('جارٍ الاتصال بـ Supabase واستعادة الجلسة…');
-      try {
-        await testSupabaseConnection(cfg);
-      } catch (error) {
-        const isDefault = cfg.url === DEFAULT_SUPABASE_CONFIG.url &&
-          cfg.key === DEFAULT_SUPABASE_CONFIG.key;
-        if (isDefault) throw error;
-        cfg = DEFAULT_SUPABASE_CONFIG;
-        document.getElementById('supabaseUrlInput').value = cfg.url;
-        document.getElementById('supabaseKeyInput').value = cfg.key;
-        applySupabaseClient(cfg);
-        await testSupabaseConnection(cfg);
-      }
-      localStorage.setItem(SB_CONFIG_KEY, JSON.stringify(cfg));
+      await testSupabaseConnection(DEFAULT_SUPABASE_CONFIG);
       const { data, error } = await sbClient.auth.getSession();
       if (error) throw error;
       if (data.session) await openAuthenticatedApp(data.session.user);
@@ -2434,11 +2374,19 @@
       showLoginError('يرجى إدخال البريد الإلكتروني وكلمة المرور');
       return;
     }
-    const formUrl = document.getElementById('supabaseUrlInput').value.trim().replace(/\/+$/, '');
-    const formKey = document.getElementById('supabaseKeyInput').value.trim();
-    if (!sbClient || formUrl !== activeSupabaseConfig?.url || formKey !== activeSupabaseConfig?.key) {
-      const connected = await connectSupabase();
-      if (!connected || !sbClient) return;
+    if (!sbClient || activeSupabaseConfig?.url !== DEFAULT_SUPABASE_CONFIG.url ||
+        activeSupabaseConfig?.key !== DEFAULT_SUPABASE_CONFIG.key) {
+      try {
+        applySupabaseClient(DEFAULT_SUPABASE_CONFIG);
+        setConnectionStatus('جارٍ اختبار الاتصال…');
+        await testSupabaseConnection(DEFAULT_SUPABASE_CONFIG);
+      } catch (error) {
+        sbClient = null;
+        activeSupabaseConfig = null;
+        setConnectionStatus(`فشل الاتصال: ${error.message || error}`);
+        showLoginError(error.message || 'تعذر الاتصال بـ Supabase');
+        return;
+      }
     }
     try {
       const { data, error } = await sbClient.auth.signInWithPassword({ email, password: p });
@@ -3883,7 +3831,7 @@
         });
       }
     });
-    initSupabaseFromStorage();
+    initializeSupabaseConnection();
   });
 
   // =========================================================================
@@ -9888,25 +9836,6 @@
   window.unifiedFullCloudSync = unifiedFullCloudSync;
 
   document.addEventListener('DOMContentLoaded', function () {
-    // إضافة أزرار نسخ وتحميل سكربت قاعدة البيانات SQL داخل إعدادات المزامنة السحابية
-    const sbCard = document.getElementById('supabaseUrlInput')?.closest('.card, .panel, section, div');
-    if (sbCard && !document.getElementById('btnCopySupabaseSql')) {
-      const bar = document.createElement('div');
-      bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;padding-top:10px;border-top:1px dashed #cbd5e1;';
-      bar.innerHTML = `
-        <button type="button" id="btnCopySupabaseSql" class="btn btn-secondary" onclick="copySupabaseSqlSchema()">
-          نسخ سكربت SQL الكامل (13 جدولاً)
-        </button>
-        <button type="button" id="btnDownloadSupabaseSql" class="btn btn-secondary" onclick="downloadSupabaseSqlSchema()">
-          تحميل ملف قاعدة البيانات (.sql)
-        </button>
-        <button type="button" id="btnUnifiedCloudSync" class="btn btn-primary" onclick="unifiedFullCloudSync('both').then(() => { if(typeof renderAll==='function') renderAll(); if(typeof showToast==='function') showToast('تمت مزامنة بيانات النظام بنجاح'); }).catch(error => { if(typeof showToast==='function') showToast('فشلت المزامنة: ' + (error.message || error)); })">
-          مزامنة بيانات النظام الآن
-        </button>
-      `;
-      sbCard.appendChild(bar);
-    }
-
     if (typeof sbClient !== 'undefined' && sbClient && typeof currentUser !== 'undefined' && currentUser) {
       unifiedFullCloudSync('pull').then(() => {
         if (typeof currentUser !== 'undefined' && currentUser && typeof renderAll === 'function') {

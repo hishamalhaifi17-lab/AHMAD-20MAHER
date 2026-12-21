@@ -2159,6 +2159,10 @@
 <script>
   const STORAGE_KEY = 'hisham_full_clearance_accounting_v2';
   const SB_CONFIG_KEY = 'hisham_sb_cfg_v1';
+  const DEFAULT_SUPABASE_CONFIG = Object.freeze({
+    url: 'https://xxtdmysfgcprqsyvkjnc.supabase.co',
+    key: 'sb_publishable_IrIH0qFo1ZrX3pAzzOHEXQ_qJjXhRlJ'
+  });
 
   let sbClient = null;
   let activeSupabaseConfig = null;
@@ -2264,6 +2268,15 @@
     return sbClient;
   }
 
+  async function testSupabaseConnection(cfg) {
+    const url = String(cfg?.url || '').trim().replace(/\/+$/, '');
+    const key = String(cfg?.key || '').trim();
+    const response = await fetch(`${url}/auth/v1/health`, {
+      headers: { apikey: key }
+    });
+    if (!response.ok) throw new Error(`تعذر الوصول إلى خدمة Supabase (HTTP ${response.status}).`);
+  }
+
   async function connectSupabase() {
     try {
       const cfg = {
@@ -2273,12 +2286,9 @@
       sbClient = null;
       activeSupabaseConfig = null;
       applySupabaseClient(cfg);
-      localStorage.setItem(SB_CONFIG_KEY, JSON.stringify(cfg));
       setConnectionStatus('جارٍ اختبار الاتصال…');
-      const response = await fetch(`${cfg.url.replace(/\/+$/, '')}/auth/v1/health`, {
-        headers: { apikey: cfg.key }
-      });
-      if (!response.ok) throw new Error(`تعذر الوصول إلى خدمة Supabase (HTTP ${response.status}).`);
+      await testSupabaseConnection(cfg);
+      localStorage.setItem(SB_CONFIG_KEY, JSON.stringify(cfg));
       setConnectionStatus('المشروع متاح. سجّل الدخول بحساب Auth نشط.');
       showToast('تم حفظ إعدادات Supabase واختبار الاتصال');
       return true;
@@ -2289,6 +2299,14 @@
       showLoginError(error.message || 'تعذر الاتصال بـ Supabase');
       return false;
     }
+  }
+
+  function getUserManagementErrorMessage(error) {
+    const message = error?.message || String(error);
+    if (/failed to send a request to the edge function|failed to fetch/i.test(message)) {
+      return 'تعذر الوصول إلى وظيفة إدارة المستخدمين. يجب نشر manage-app-user على Supabase وإضافة SUPABASE_SERVICE_ROLE_KEY في أسرار الوظيفة.';
+    }
+    return message;
   }
 
   async function getAuthenticatedProfile(authUser) {
@@ -2318,17 +2336,40 @@
 
   async function initSupabaseFromStorage() {
     try {
-      const raw = localStorage.getItem(SB_CONFIG_KEY);
-      if (!raw) return;
-      const cfg = JSON.parse(raw);
+      let cfg = DEFAULT_SUPABASE_CONFIG;
+      try {
+        const storedConfig = JSON.parse(localStorage.getItem(SB_CONFIG_KEY) || 'null');
+        if (storedConfig && /^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/i.test(String(storedConfig.url || '').trim()) &&
+            String(storedConfig.key || '').trim()) {
+          cfg = {
+            url: String(storedConfig.url).trim().replace(/\/+$/, ''),
+            key: String(storedConfig.key).trim()
+          };
+        }
+      } catch {
+        localStorage.removeItem(SB_CONFIG_KEY);
+      }
       document.getElementById('supabaseUrlInput').value = cfg.url || '';
       document.getElementById('supabaseKeyInput').value = cfg.key || '';
       applySupabaseClient(cfg);
-      setConnectionStatus('تم تحميل إعدادات Supabase؛ جارٍ استعادة الجلسة…');
+      setConnectionStatus('جارٍ الاتصال بـ Supabase واستعادة الجلسة…');
+      try {
+        await testSupabaseConnection(cfg);
+      } catch (error) {
+        const isDefault = cfg.url === DEFAULT_SUPABASE_CONFIG.url &&
+          cfg.key === DEFAULT_SUPABASE_CONFIG.key;
+        if (isDefault) throw error;
+        cfg = DEFAULT_SUPABASE_CONFIG;
+        document.getElementById('supabaseUrlInput').value = cfg.url;
+        document.getElementById('supabaseKeyInput').value = cfg.key;
+        applySupabaseClient(cfg);
+        await testSupabaseConnection(cfg);
+      }
+      localStorage.setItem(SB_CONFIG_KEY, JSON.stringify(cfg));
       const { data, error } = await sbClient.auth.getSession();
       if (error) throw error;
       if (data.session) await openAuthenticatedApp(data.session.user);
-      else setConnectionStatus('إعداد الاتصال محفوظ. سجّل الدخول للمتابعة.');
+      else setConnectionStatus('متصل بـ Supabase. سجّل الدخول للمتابعة.');
     } catch (error) {
       setConnectionStatus(`تعذر استعادة الاتصال: ${error.message || error}`);
       if (sbClient) await sbClient.auth.signOut();
@@ -3737,7 +3778,7 @@
       buildNavigationByRole();
       showToast(id ? 'تم تحديث المستخدم وحسابه' : 'تم إنشاء المستخدم وحسابه');
     } catch (error) {
-      showToast(`تعذر حفظ المستخدم: ${error.message || error}`);
+      showToast(`تعذر حفظ المستخدم: ${getUserManagementErrorMessage(error)}`);
     }
   }
 
@@ -3775,7 +3816,7 @@
       renderUsersSection();
       showToast('تم حذف حساب المستخدم');
     } catch (error) {
-      showToast(`تعذر حذف المستخدم: ${error.message || error}`);
+      showToast(`تعذر حذف المستخدم: ${getUserManagementErrorMessage(error)}`);
     }
   }
 

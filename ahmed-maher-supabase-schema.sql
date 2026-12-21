@@ -3,16 +3,26 @@
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS public.acc_users (
     id TEXT PRIMARY KEY,
+    auth_user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
+    email TEXT NOT NULL DEFAULT '',
     full_name TEXT NOT NULL,
     phone TEXT DEFAULT '',
     username TEXT NOT NULL UNIQUE,
-    password TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'staff',
     branch TEXT DEFAULT '',
     permissions JSONB DEFAULT '{}'::jsonb,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.acc_users
+    ADD COLUMN IF NOT EXISTS auth_user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
+    ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.acc_users DROP COLUMN IF EXISTS password;
+CREATE UNIQUE INDEX IF NOT EXISTS acc_users_auth_user_id_key
+    ON public.acc_users (auth_user_id) WHERE auth_user_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS acc_users_email_key
+    ON public.acc_users (lower(email)) WHERE email <> '';
 
 CREATE TABLE IF NOT EXISTS public.acc_clients (
     id TEXT PRIMARY KEY,
@@ -178,23 +188,41 @@ CREATE TABLE IF NOT EXISTS public.acc_ports (
 );
 
 
-INSERT INTO public.acc_users (
-    id, full_name, phone, username, password, role, branch, permissions, is_active
-) VALUES (
-    'usr_ham_local',
-    'هشام ماهر (مدير النظام)',
-    '',
-    'ham',
-    '1031999',
-    'admin',
-    'الرئيسي',
-    '{"all": true}'::jsonb,
-    TRUE
-)
-ON CONFLICT (username) DO UPDATE SET
-    password = EXCLUDED.password,
-    role = EXCLUDED.role,
-    is_active = TRUE;
+CREATE OR REPLACE FUNCTION public.is_active_app_user()
+RETURNS BOOLEAN
+LANGUAGE SQL
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+    SELECT EXISTS (
+        SELECT 1
+        FROM public.acc_users
+        WHERE auth_user_id = (SELECT auth.uid())
+          AND is_active = TRUE
+    );
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_app_admin()
+RETURNS BOOLEAN
+LANGUAGE SQL
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+    SELECT EXISTS (
+        SELECT 1
+        FROM public.acc_users
+        WHERE auth_user_id = (SELECT auth.uid())
+          AND is_active = TRUE
+          AND role = 'admin'
+    );
+$$;
+
+REVOKE ALL ON FUNCTION public.is_active_app_user() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.is_app_admin() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.is_active_app_user() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.is_app_admin() TO authenticated;
 
 DO $$
 DECLARE
@@ -210,6 +238,26 @@ BEGIN
     LOOP
         EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;', tbl);
         EXECUTE format('DROP POLICY IF EXISTS "allow_all_%s" ON public.%I;', tbl, tbl);
-        EXECUTE format('CREATE POLICY "allow_all_%s" ON public.%I FOR ALL USING (true) WITH CHECK (true);', tbl, tbl);
+        EXECUTE format('DROP POLICY IF EXISTS "authenticated_active_%s" ON public.%I;', tbl, tbl);
+        IF tbl <> 'acc_users' THEN
+            EXECUTE format(
+                'CREATE POLICY "authenticated_active_%s" ON public.%I FOR ALL TO authenticated USING (public.is_active_app_user()) WITH CHECK (public.is_active_app_user());',
+                tbl, tbl
+            );
+            EXECUTE format('REVOKE ALL ON public.%I FROM anon;', tbl);
+            EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON public.%I TO authenticated;', tbl);
+        END IF;
     END LOOP;
 END $$;
+
+DROP POLICY IF EXISTS "acc_users_read" ON public.acc_users;
+CREATE POLICY "acc_users_read" ON public.acc_users
+    FOR SELECT TO authenticated
+    USING (auth_user_id = (SELECT auth.uid()) OR public.is_app_admin());
+DROP POLICY IF EXISTS "acc_users_admin_manage" ON public.acc_users;
+CREATE POLICY "acc_users_admin_manage" ON public.acc_users
+    FOR ALL TO authenticated
+    USING (public.is_app_admin())
+    WITH CHECK (public.is_app_admin());
+REVOKE ALL ON public.acc_users FROM anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.acc_users TO authenticated;

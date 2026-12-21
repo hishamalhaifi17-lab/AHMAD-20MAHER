@@ -1,0 +1,227 @@
+type JsonRecord = Record<string, unknown>;
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+const roles = new Set(["admin", "gm", "accountant", "employee"]);
+
+class HttpError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function asRecord(value: unknown): JsonRecord {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as JsonRecord
+    : {};
+}
+
+function response(body: JsonRecord, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}
+
+async function apiRequest(
+  url: string,
+  apiKey: string,
+  bearerToken: string,
+  path: string,
+  init: RequestInit = {},
+) {
+  const headers = new Headers(init.headers);
+  headers.set("apikey", apiKey);
+  headers.set("Authorization", `Bearer ${bearerToken}`);
+  if (init.body) headers.set("Content-Type", "application/json");
+
+  const result = await fetch(`${url}${path}`, { ...init, headers });
+  const text = await result.text();
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { message: text };
+    }
+  }
+  if (!result.ok) {
+    const body = asRecord(data);
+    throw new HttpError(
+      String(body.msg || body.message || body.error_description || body.error || `Supabase returned HTTP ${result.status}`),
+      result.status,
+    );
+  }
+  return { data, response: result };
+}
+
+Deno.serve(async (request) => {
+  if (request.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+  if (request.method !== "POST") return response({ error: "Method not allowed" }, 405);
+
+  const supabaseUrl = Deno.env.get("SUPABASE_URL");
+  const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
+  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  const authorization = request.headers.get("Authorization");
+  if (!supabaseUrl || !anonKey || !serviceRoleKey) {
+    return response({ error: "Function environment is not configured" }, 500);
+  }
+  if (!authorization?.startsWith("Bearer ")) {
+    return response({ error: "Authentication required" }, 401);
+  }
+
+  try {
+    const { data: authData } = await apiRequest(
+      supabaseUrl,
+      anonKey,
+      authorization.slice("Bearer ".length),
+      "/auth/v1/user",
+    );
+    const authUserId = String(asRecord(authData).id || "");
+    if (!authUserId) return response({ error: "Invalid session" }, 401);
+
+    const adminRequest = (path: string, init?: RequestInit) =>
+      apiRequest(supabaseUrl, serviceRoleKey, serviceRoleKey, path, init);
+    const actorResult = await adminRequest(
+      `/rest/v1/acc_users?auth_user_id=eq.${encodeURIComponent(authUserId)}&select=role,is_active`,
+    );
+    const actorRows = Array.isArray(actorResult.data) ? actorResult.data : [];
+    const actor = asRecord(actorRows[0]);
+    if (actor.is_active !== true || actor.role !== "admin") {
+      return response({ error: "Only an active administrator can manage accounts" }, 403);
+    }
+
+    const body = asRecord(await request.json());
+    const action = String(body.action || "");
+
+    if (action === "delete") {
+      const userId = String(body.userId || "");
+      if (!userId || userId === authUserId) {
+        return response({ error: "A different target user is required" }, 400);
+      }
+      const targetResult = await adminRequest(
+        `/rest/v1/acc_users?auth_user_id=eq.${encodeURIComponent(userId)}&select=role`,
+      );
+      const targetRows = Array.isArray(targetResult.data) ? targetResult.data : [];
+      const target = asRecord(targetRows[0]);
+      if (!target.role) return response({ error: "Target account was not found" }, 404);
+      if (target.role === "admin") {
+        const adminsResult = await adminRequest(
+          "/rest/v1/acc_users?role=eq.admin&is_active=eq.true&select=id&limit=2",
+        );
+        if (Array.isArray(adminsResult.data) && adminsResult.data.length <= 1) {
+          return response({ error: "At least one active administrator must remain" }, 409);
+        }
+      }
+      await adminRequest(`/auth/v1/admin/users/${encodeURIComponent(userId)}`, { method: "DELETE" });
+      return response({ ok: true });
+    }
+
+    const profile = asRecord(body.profile);
+    const fullName = String(profile.full_name || "").trim();
+    const phone = String(profile.phone || "").trim();
+    const username = String(profile.username || "").trim();
+    const email = String(profile.email || "").trim().toLowerCase();
+    const role = String(profile.role || "");
+    const password = typeof body.password === "string" ? body.password : "";
+
+    if (!fullName || fullName.length > 120 || !username || username.length > 60 ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !roles.has(role)) {
+      return response({ error: "Invalid account details" }, 400);
+    }
+    if (password && password.length < 8) {
+      return response({ error: "Password must contain at least 8 characters" }, 400);
+    }
+
+    if (action === "create" || action === "attach") {
+      if (password.length < 8) return response({ error: "Initial password is required (8+ characters)" }, 400);
+      const { data: createdData } = await adminRequest("/auth/v1/admin/users", {
+        method: "POST",
+        body: JSON.stringify({ email, password, email_confirm: true }),
+      });
+      const createdUserId = String(asRecord(createdData).id || "");
+      if (!createdUserId) throw new Error("Supabase did not return the created account ID.");
+
+      const profileFields = {
+        auth_user_id: createdUserId,
+        email,
+        full_name: fullName,
+        phone,
+        username,
+        role,
+        is_active: true,
+      };
+      const profilePath = action === "attach"
+        ? `/rest/v1/acc_users?id=eq.${encodeURIComponent(String(body.profileId || ""))}&auth_user_id=is.null`
+        : "/rest/v1/acc_users";
+      const profileMethod = action === "attach" ? "PATCH" : "POST";
+      const profileBody = action === "attach"
+        ? profileFields
+        : { id: crypto.randomUUID(), ...profileFields };
+
+      try {
+        const { data: savedRows } = await adminRequest(profilePath, {
+          method: profileMethod,
+          headers: { Prefer: "return=representation" },
+          body: JSON.stringify(profileBody),
+        });
+        const savedProfile = Array.isArray(savedRows) ? savedRows[0] : null;
+        if (!savedProfile) throw new Error("Could not save the user profile.");
+        return response({ profile: asRecord(savedProfile) });
+      } catch (error) {
+        await adminRequest(`/auth/v1/admin/users/${encodeURIComponent(createdUserId)}`, { method: "DELETE" });
+        throw error;
+      }
+    }
+
+    if (action === "update") {
+      const userId = String(body.userId || "");
+      if (!userId) return response({ error: "Target user is required" }, 400);
+      const targetResult = await adminRequest(
+        `/rest/v1/acc_users?auth_user_id=eq.${encodeURIComponent(userId)}&select=role`,
+      );
+      const targetRows = Array.isArray(targetResult.data) ? targetResult.data : [];
+      const target = asRecord(targetRows[0]);
+      if (!target.role) return response({ error: "Target account was not found" }, 404);
+      if (target.role === "admin" && role !== "admin") {
+        const adminsResult = await adminRequest(
+          "/rest/v1/acc_users?role=eq.admin&is_active=eq.true&select=id&limit=2",
+        );
+        if (Array.isArray(adminsResult.data) && adminsResult.data.length <= 1) {
+          return response({ error: "At least one active administrator must remain" }, 409);
+        }
+      }
+
+      const authUpdates: JsonRecord = { email, email_confirm: true };
+      if (password) authUpdates.password = password;
+      await adminRequest(`/auth/v1/admin/users/${encodeURIComponent(userId)}`, {
+        method: "PUT",
+        body: JSON.stringify(authUpdates),
+      });
+      const { data: savedRows } = await adminRequest(
+        `/rest/v1/acc_users?auth_user_id=eq.${encodeURIComponent(userId)}`,
+        {
+          method: "PATCH",
+          headers: { Prefer: "return=representation" },
+          body: JSON.stringify({ email, full_name: fullName, phone, username, role }),
+        },
+      );
+      const savedProfile = Array.isArray(savedRows) ? savedRows[0] : null;
+      if (!savedProfile) throw new Error("Could not update the user profile.");
+      return response({ profile: asRecord(savedProfile) });
+    }
+
+    return response({ error: "Unsupported action" }, 400);
+  } catch (error) {
+    console.error("manage-app-user failed:", error);
+    const status = error instanceof HttpError ? error.status : 500;
+    return response({ error: error instanceof Error ? error.message : "Account operation failed" }, status);
+  }
+});

@@ -962,7 +962,7 @@
       <div>
         <div class="brand-pill"><i data-lucide="building-2" style="width:13px;height:13px;"></i> مكتب أحمد ماهر للتخليص والتوكيلات التجارية</div>
         <h1>النظام المحاسبي وتشغيل التخليص الجمركي</h1>
-        <small id="connectionStatus">وضع العمل المحلي الفوري (جاهز للربط المباشر بـ Supabase)</small>
+        <small id="connectionStatus">غير متصل بـ Supabase؛ أدخل إعدادات المشروع</small>
       </div>
     </div>
     <div class="user-bar" id="userBar"></div>
@@ -975,13 +975,21 @@
     <div class="card-title" style="justify-content:center;">تسجيل الدخول إلى النظام</div>
     <div id="loginErrorBox" class="error-banner hidden" style="margin-bottom:12px;"></div>
     <div style="display:flex; flex-direction:column; gap:12px;">
+      <div class="card" style="margin:0;">
+        <div class="card-title">إعداد اتصال Supabase</div>
+        <label for="supabaseUrlInput">رابط المشروع</label>
+        <input type="url" id="supabaseUrlInput" placeholder="https://project-id.supabase.co" autocomplete="url" />
+        <label for="supabaseKeyInput" style="margin-top:8px;">مفتاح anon / publishable</label>
+        <input type="password" id="supabaseKeyInput" placeholder="sb_publishable_..." autocomplete="off" />
+        <button type="button" class="btn-soft" style="margin-top:10px;" onclick="connectSupabase()">حفظ واختبار الاتصال</button>
+      </div>
       <div>
-        <label>اسم المستخدم (User Name)</label>
-        <input type="text" id="loginUsername" placeholder="أدخل اسم المستخدم" />
+        <label>البريد الإلكتروني</label>
+        <input type="email" id="loginEmail" placeholder="name@example.com" autocomplete="username" />
       </div>
       <div>
         <label>كلمة المرور (Password)</label>
-        <input type="password" id="loginPassword" placeholder="••••••••" />
+        <input type="password" id="loginPassword" placeholder="••••••••" autocomplete="current-password" />
       </div>
       <button class="btn-primary" id="loginBtn" onclick="handleLogin()">دخول</button>
     </div>
@@ -1388,8 +1396,12 @@
             <input type="text" id="userUsername" placeholder="username" />
           </div>
           <div>
-            <label>Password</label>
-            <input type="text" id="userPassword" placeholder="password" />
+            <label>البريد الإلكتروني</label>
+            <input type="email" id="userEmail" placeholder="name@example.com" autocomplete="off" />
+          </div>
+          <div>
+            <label>كلمة مرور أولية (اتركها فارغة عند التعديل)</label>
+            <input type="password" id="userPassword" placeholder="8 أحرف على الأقل" autocomplete="new-password" />
           </div>
           <div>
             <label>الوظيفة</label>
@@ -1415,6 +1427,7 @@
                 <th>الاسم</th>
                 <th>رقم التلفون</th>
                 <th>User Name</th>
+                <th>البريد الإلكتروني</th>
                 <th>الوظيفة</th>
                 <th class="no-print">إجراءات</th>
               </tr>
@@ -2148,6 +2161,7 @@
   const SB_CONFIG_KEY = 'hisham_sb_cfg_v1';
 
   let sbClient = null;
+  let activeSupabaseConfig = null;
   let currentUser = null;
   let activeCustodyId = null;
 
@@ -2160,19 +2174,7 @@
 
   function defaultState() {
     return {
-      users: [
-        {
-          id: 'usr_ham_local',
-          full_name: 'هشام ماهر (مدير النظام)',
-          phone: '',
-          username: 'ham',
-          password: '1031999',
-          role: 'admin',
-          branch: 'الرئيسي',
-          permissions: { all: true },
-          is_active: true
-        }
-      ],
+      users: [],
       clients: [],
       custodies: [],
       custodyExpenses: [],
@@ -2194,17 +2196,19 @@
       }
       const parsed = JSON.parse(raw);
       const base = defaultState();
-      return {
+      const users = Array.isArray(parsed.users)
+        ? parsed.users.filter(user => user && typeof user === 'object')
+          .map(({ password, ...user }) => user)
+        : base.users;
+      const state = {
         ...base,
         ...parsed,
-        users: (() => {
-          const list = Array.isArray(parsed.users) && parsed.users.length ? parsed.users : base.users.slice();
-          if (!list.some(u => String(u.username || '').trim().toLowerCase() === 'ham')) {
-            list.unshift(base.users[0]);
-          }
-          return list;
-        })()
+        users
       };
+      if (Array.isArray(parsed.users) && parsed.users.some(user => user && Object.hasOwn(user, 'password'))) {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      }
+      return state;
     } catch (e) {
       return defaultState();
     }
@@ -2213,8 +2217,12 @@
   function saveState() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-    } catch (e) {}
-    syncToSupabaseIfConnected();
+    } catch (e) {
+      setConnectionStatus(`تعذر حفظ النسخة المحلية: ${e.message || e}`);
+    }
+    syncToSupabaseIfConnected().catch(error => {
+      setConnectionStatus(`تعذرت مزامنة البيانات: ${error.message || error}`);
+    });
   }
 
   function showToast(msg) {
@@ -2235,60 +2243,96 @@
     document.getElementById('loginErrorBox').classList.add('hidden');
   }
 
-  function encodeSbConfig(cfg) {
-    const json = JSON.stringify({ url: cfg.url || '', key: cfg.key || '' });
-    const bytes = new TextEncoder().encode(json);
-    let bin = '';
-    bytes.forEach(b => { bin += String.fromCharCode(b); });
-    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  function setConnectionStatus(message) {
+    const statusEl = document.getElementById('connectionStatus');
+    if (statusEl) statusEl.textContent = message;
   }
 
-  function decodeSbConfig(token) {
-    if (!token) return null;
-    const norm = token.replace(/-/g, '+').replace(/_/g, '/');
-    const pad = norm.length % 4 ? '='.repeat(4 - (norm.length % 4)) : '';
-    const bin = atob(norm + pad);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const json = new TextDecoder().decode(bytes);
-    const obj = JSON.parse(json);
-    if (obj && obj.url && obj.key) return { url: String(obj.url).trim(), key: String(obj.key).trim() };
-    return null;
-  }
-
-  function applySupabaseClient(cfg, shouldPull = true) {
-    if (!cfg || !cfg.url || !cfg.key) return false;
-    try {
-      localStorage.setItem(SB_CONFIG_KEY, JSON.stringify({ url: String(cfg.url).trim(), key: String(cfg.key).trim() }));
-    } catch (e) {}
-    if (window.supabase) {
-      sbClient = window.supabase.createClient(String(cfg.url).trim(), String(cfg.key).trim());
-      const statusEl = document.getElementById('connectionStatus');
-      if (statusEl) statusEl.textContent = 'متصل بـ Supabase';
-      if (shouldPull) pullFromSupabase();
-      return true;
+  function applySupabaseClient(cfg) {
+    const url = String(cfg?.url || '').trim().replace(/\/+$/, '');
+    const key = String(cfg?.key || '').trim();
+    if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(url) || !key) {
+      throw new Error('أدخل رابط Supabase صحيحًا ومفتاح anon/publishable.');
     }
-    return false;
+    if (!window.supabase?.createClient) {
+      throw new Error('تعذر تحميل مكتبة Supabase. تحقق من اتصال الإنترنت ثم أعد تحميل الصفحة.');
+    }
+    sbClient = window.supabase.createClient(url, key, {
+      auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+    });
+    activeSupabaseConfig = { url, key };
+    return sbClient;
   }
 
-  function initSupabaseFromStorage() {
+  async function connectSupabase() {
     try {
-      const hashStr = window.location.hash || '';
-      const searchStr = window.location.search || '';
-      const m = (hashStr + '&' + searchStr).match(/(?:^|[#?&])sb=([A-Za-z0-9\-_]+)/);
-      if (m && m[1]) {
-        const urlCfg = decodeSbConfig(m[1]);
-        if (urlCfg && applySupabaseClient(urlCfg, true)) {
-          return;
-        }
-      }
+      const cfg = {
+        url: document.getElementById('supabaseUrlInput').value.trim(),
+        key: document.getElementById('supabaseKeyInput').value.trim()
+      };
+      sbClient = null;
+      activeSupabaseConfig = null;
+      applySupabaseClient(cfg);
+      localStorage.setItem(SB_CONFIG_KEY, JSON.stringify(cfg));
+      setConnectionStatus('جارٍ اختبار الاتصال…');
+      const response = await fetch(`${cfg.url.replace(/\/+$/, '')}/auth/v1/health`, {
+        headers: { apikey: cfg.key }
+      });
+      if (!response.ok) throw new Error(`تعذر الوصول إلى خدمة Supabase (HTTP ${response.status}).`);
+      setConnectionStatus('المشروع متاح. سجّل الدخول بحساب Auth نشط.');
+      showToast('تم حفظ إعدادات Supabase واختبار الاتصال');
+      return true;
+    } catch (error) {
+      sbClient = null;
+      activeSupabaseConfig = null;
+      setConnectionStatus(`فشل الاتصال: ${error.message || error}`);
+      showLoginError(error.message || 'تعذر الاتصال بـ Supabase');
+      return false;
+    }
+  }
+
+  async function getAuthenticatedProfile(authUser) {
+    const { data, error } = await sbClient
+      .from('acc_users')
+      .select('*')
+      .eq('auth_user_id', authUser.id)
+      .eq('is_active', true)
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) throw new Error('هذا الحساب غير مفعّل في النظام. اطلب من المسؤول ربطه بملف مستخدم نشط.');
+    return data;
+  }
+
+  async function openAuthenticatedApp(authUser) {
+    const profile = await getAuthenticatedProfile(authUser);
+    currentUser = profile;
+    db.users = [profile];
+    await pullFromSupabase();
+    document.getElementById('loginSection').classList.add('hidden');
+    document.getElementById('appSection').classList.remove('hidden');
+    renderUserBar();
+    buildNavigationByRole();
+    renderAll();
+    setConnectionStatus(`متصل بـ Supabase — ${profile.email || authUser.email}`);
+  }
+
+  async function initSupabaseFromStorage() {
+    try {
       const raw = localStorage.getItem(SB_CONFIG_KEY);
       if (!raw) return;
       const cfg = JSON.parse(raw);
-      if (cfg && cfg.url && cfg.key) {
-        applySupabaseClient(cfg, true);
-      }
-    } catch (e) {}
+      document.getElementById('supabaseUrlInput').value = cfg.url || '';
+      document.getElementById('supabaseKeyInput').value = cfg.key || '';
+      applySupabaseClient(cfg);
+      setConnectionStatus('تم تحميل إعدادات Supabase؛ جارٍ استعادة الجلسة…');
+      const { data, error } = await sbClient.auth.getSession();
+      if (error) throw error;
+      if (data.session) await openAuthenticatedApp(data.session.user);
+      else setConnectionStatus('إعداد الاتصال محفوظ. سجّل الدخول للمتابعة.');
+    } catch (error) {
+      setConnectionStatus(`تعذر استعادة الاتصال: ${error.message || error}`);
+      if (sbClient) await sbClient.auth.signOut();
+    }
   }
 
   async function pullFromSupabase() {
@@ -2303,6 +2347,8 @@
         sbClient.from('acc_final_declarations').select('*'),
         sbClient.from('acc_client_transactions').select('*')
       ]);
+      const failed = [uRes, cRes, cuRes, ceRes, idRes, fdRes, ctRes].find(result => result.error);
+      if (failed) throw failed.error;
       if (uRes.data) db.users = uRes.data;
       if (cRes.data && cRes.data.length) db.clients = cRes.data;
       if (cuRes.data && cuRes.data.length) db.custodies = cuRes.data;
@@ -2314,15 +2360,15 @@
       localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
       if (currentUser) renderAll();
     } catch (e) {
-      console.warn('Supabase sync pull note:', e);
+      setConnectionStatus(`فشل تحميل البيانات من Supabase: ${e.message || e}`);
+      throw e;
     }
   }
 
   async function syncToSupabaseIfConnected() {
     if (!sbClient) return;
     try {
-      await Promise.all([
-        sbClient.from('acc_users').upsert(db.users, { onConflict: 'id' }),
+      const results = await Promise.all([
         sbClient.from('acc_clients').upsert(db.clients, { onConflict: 'id' }),
         sbClient.from('acc_custodies').upsert(db.custodies, { onConflict: 'id' }),
         sbClient.from('acc_custody_expenses').upsert(db.custodyExpenses, { onConflict: 'id' }),
@@ -2330,45 +2376,48 @@
         sbClient.from('acc_final_declarations').upsert(db.finalDeclarations, { onConflict: 'id' }),
         sbClient.from('acc_client_transactions').upsert(db.clientTransactions, { onConflict: 'id' })
       ]);
+      const failed = results.find(result => result.error);
+      if (failed) throw failed.error;
     } catch (e) {
-      console.warn('Supabase upsert note:', e);
+      setConnectionStatus(`فشل حفظ البيانات في Supabase: ${e.message || e}`);
+      throw e;
     }
   }
 
   async function handleLogin() {
     clearLoginError();
-    const u = document.getElementById('loginUsername').value.trim();
-    const p = document.getElementById('loginPassword').value.trim();
+    const email = document.getElementById('loginEmail').value.trim();
+    const p = document.getElementById('loginPassword').value;
 
-    if (!u || !p) {
-      showLoginError('يرجى إدخال اسم المستخدم وكلمة المرور');
-      return showToast('يرجى إدخال اسم المستخدم وكلمة المرور');
+    if (!email || !p) {
+      showLoginError('يرجى إدخال البريد الإلكتروني وكلمة المرور');
+      return;
     }
-
-    if (sbClient) {
-      await pullFromSupabase();
+    const formUrl = document.getElementById('supabaseUrlInput').value.trim().replace(/\/+$/, '');
+    const formKey = document.getElementById('supabaseKeyInput').value.trim();
+    if (!sbClient || formUrl !== activeSupabaseConfig?.url || formKey !== activeSupabaseConfig?.key) {
+      const connected = await connectSupabase();
+      if (!connected || !sbClient) return;
     }
-
-    const found = db.users.find(
-      x => String(x.username || '').trim().toLowerCase() === u.toLowerCase() &&
-           String(x.password || '').trim() === p
-    );
-
-    if (!found) {
-      showLoginError('اسم المستخدم أو كلمة المرور غير صحيحة');
-      return showToast('بيانات الدخول غير صحيحة');
+    try {
+      const { data, error } = await sbClient.auth.signInWithPassword({ email, password: p });
+      if (error) throw error;
+      await openAuthenticatedApp(data.user);
+      showToast(`مرحباً ${currentUser.full_name}`);
+    } catch (error) {
+      await sbClient.auth.signOut();
+      showLoginError(error.message || 'تعذر تسجيل الدخول');
     }
-
-    currentUser = found;
-    document.getElementById('loginSection').classList.add('hidden');
-    document.getElementById('appSection').classList.remove('hidden');
-    renderUserBar();
-    buildNavigationByRole();
-    renderAll();
-    showToast(`مرحباً ${found.full_name}`);
   }
 
-  function logout() {
+  async function logout() {
+    if (sbClient) {
+      const { error } = await sbClient.auth.signOut();
+      if (error) {
+        setConnectionStatus(`تعذر إنهاء جلسة Supabase: ${error.message}`);
+        return;
+      }
+    }
     currentUser = null;
     activeCustodyId = null;
     clearLoginError();
@@ -2387,6 +2436,7 @@
     }
     bar.innerHTML = `
       <span class="badge">${currentUser.full_name} — ${ROLE_LABELS[currentUser.role] || currentUser.role}</span>
+      <button class="btn-soft btn-sm no-print" onclick="unifiedFullCloudSync('both').then(() => showToast('تمت مزامنة البيانات')).catch(error => showToast('فشلت المزامنة: ' + (error.message || error)))">مزامنة</button>
       <button class="btn-danger btn-sm no-print" onclick="logout()">خروج</button>
     `;
   }
@@ -2411,7 +2461,7 @@
       tabs.push({ id: 'clients', label: 'حسابات العملاء' });
     }
 
-    if (isFullAdminOrGM()) {
+    if (currentUser?.role === 'admin') {
       tabs.push({ id: 'users', label: 'المستخدمون' });
     }
 
@@ -3640,37 +3690,55 @@
     exportArrayToExcel(rows, 'clients_accounts');
   }
 
-  function saveUser() {
-    if (!isFullAdminOrGM()) return;
+  async function saveUser() {
+    if (!currentUser || currentUser.role !== 'admin') return;
     const id = document.getElementById('editUserId').value;
     const full_name = document.getElementById('userFullName').value.trim();
     const phone = document.getElementById('userPhone').value.trim();
     const username = document.getElementById('userUsername').value.trim();
-    const password = document.getElementById('userPassword').value.trim();
+    const email = document.getElementById('userEmail').value.trim();
+    const password = document.getElementById('userPassword').value;
     const role = document.getElementById('userRole').value;
 
-    if (!full_name || !username || !password) return showToast('أكمل حقول المستخدم');
-    if (db.users.some(u => u.username === username && u.id !== id)) return showToast('اسم المستخدم موجود مسبقاً');
-
-    if (id) {
-      const idx = db.users.findIndex(u => u.id === id);
-      if (idx !== -1) {
-        db.users[idx] = { ...db.users[idx], full_name, phone, username, password, role };
-        if (currentUser.id === id) {
-          currentUser = db.users[idx];
-          renderUserBar();
-          buildNavigationByRole();
-        }
-        showToast('تم تحديث المستخدم');
-      }
-    } else {
-      db.users.push({ id: 'u_' + Date.now(), full_name, phone, username, password, role });
-      showToast('تمت إضافة المستخدم');
+    const existing = id ? db.users.find(user => user.id === id) : null;
+    const action = !id ? 'create' : existing?.auth_user_id ? 'update' : 'attach';
+    if (!full_name || !username || !email || (action !== 'update' && password.length < 8)) {
+      return showToast('أكمل الحقول المطلوبة، وكلمة المرور الأولية يجب أن تكون 8 أحرف على الأقل');
     }
+    if (!sbClient) return showToast('اتصل بـ Supabase أولاً');
 
-    saveState();
-    resetUserForm();
-    renderUsersSection();
+    try {
+      const { data: sessionData, error: sessionError } = await sbClient.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (!sessionData.session) throw new Error('انتهت الجلسة؛ سجّل الدخول مجددًا.');
+      const { data, error } = await sbClient.functions.invoke('manage-app-user', {
+        body: {
+          action,
+          userId: existing?.auth_user_id || null,
+          profileId: action === 'attach' ? id : null,
+          profile: { full_name, phone, username, email, role },
+          password: password || undefined
+        },
+        headers: { Authorization: `Bearer ${sessionData.session.access_token}` }
+      });
+      if (error) throw error;
+      if (!data?.profile) throw new Error('لم يُرجع الخادم ملف المستخدم بعد الحفظ.');
+      if (id) {
+        const index = db.users.findIndex(user => user.id === id);
+        if (index >= 0) db.users[index] = data.profile;
+        if (currentUser.id === id) currentUser = data.profile;
+      } else {
+        db.users.push(data.profile);
+      }
+      saveState();
+      resetUserForm();
+      renderUsersSection();
+      renderUserBar();
+      buildNavigationByRole();
+      showToast(id ? 'تم تحديث المستخدم وحسابه' : 'تم إنشاء المستخدم وحسابه');
+    } catch (error) {
+      showToast(`تعذر حفظ المستخدم: ${error.message || error}`);
+    }
   }
 
   function editUser(id) {
@@ -3680,19 +3748,35 @@
     document.getElementById('userFullName').value = u.full_name;
     document.getElementById('userPhone').value = u.phone || '';
     document.getElementById('userUsername').value = u.username;
-    document.getElementById('userPassword').value = u.password;
+    document.getElementById('userEmail').value = u.email || '';
+    document.getElementById('userPassword').value = '';
     document.getElementById('userRole').value = u.role;
     document.getElementById('userFormTitle').textContent = 'تعديل مستخدم';
     document.getElementById('cancelUserEditBtn').classList.remove('hidden');
   }
 
-  function deleteUser(id) {
-    if (!isFullAdminOrGM()) return;
+  async function deleteUser(id) {
+    if (!currentUser || currentUser.role !== 'admin') return;
     if (currentUser.id === id) return showToast('لا يمكن حذف المستخدم الحالي');
-    db.users = db.users.filter(u => u.id !== id);
-    saveState();
-    renderUsersSection();
-    showToast('تم حذف المستخدم');
+    const user = db.users.find(item => item.id === id);
+    if (!user?.auth_user_id || !sbClient) return showToast('لا يمكن حذف مستخدم غير مرتبط بـ Supabase Auth');
+    if (!window.confirm(`هل تريد حذف حساب ${user.full_name} نهائيًا؟`)) return;
+    try {
+      const { data: sessionData, error: sessionError } = await sbClient.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (!sessionData.session) throw new Error('انتهت الجلسة؛ سجّل الدخول مجددًا.');
+      const { error } = await sbClient.functions.invoke('manage-app-user', {
+        body: { action: 'delete', userId: user.auth_user_id },
+        headers: { Authorization: `Bearer ${sessionData.session.access_token}` }
+      });
+      if (error) throw error;
+      db.users = db.users.filter(item => item.id !== id);
+      saveState();
+      renderUsersSection();
+      showToast('تم حذف حساب المستخدم');
+    } catch (error) {
+      showToast(`تعذر حذف المستخدم: ${error.message || error}`);
+    }
   }
 
   function resetUserForm() {
@@ -3700,6 +3784,7 @@
     document.getElementById('userFullName').value = '';
     document.getElementById('userPhone').value = '';
     document.getElementById('userUsername').value = '';
+    document.getElementById('userEmail').value = '';
     document.getElementById('userPassword').value = '';
     document.getElementById('userRole').value = 'employee';
     document.getElementById('userFormTitle').textContent = 'إضافة مستخدم';
@@ -3712,10 +3797,11 @@
         <td><strong>${u.full_name}</strong></td>
         <td>${u.phone || '-'}</td>
         <td><code>${u.username}</code></td>
+        <td>${u.email || '-'}</td>
         <td><span class="badge">${ROLE_LABELS[u.role] || u.role}</span></td>
         <td class="no-print" style="display:flex; gap:6px;">
           <button class="btn-soft btn-sm" onclick="editUser('${u.id}')">تعديل</button>
-          <button class="btn-danger btn-sm" onclick="deleteUser('${u.id}')">حذف</button>
+          ${u.auth_user_id ? `<button class="btn-danger btn-sm" onclick="deleteUser('${u.id}')">حذف</button>` : '<span class="muted">اربط حساب Auth أولًا</span>'}
         </td>
       </tr>
     `).join('');
@@ -3742,13 +3828,13 @@
       renderFinalDeclarations();
       renderClientsSection();
     }
-    if (isFullAdminOrGM()) {
+    if (currentUser?.role === 'admin') {
       renderUsersSection();
     }
   }
 
   document.addEventListener('DOMContentLoaded', () => {
-    ['loginUsername', 'loginPassword'].forEach(id => {
+    ['loginEmail', 'loginPassword'].forEach(id => {
       const inp = document.getElementById(id);
       if (inp) {
         inp.addEventListener('keydown', e => {
@@ -5093,7 +5179,8 @@
           .eq('is_active', true)
           .order('port_name', { ascending: true });
 
-        if (!error && Array.isArray(data) && data.length) {
+        if (error) throw error;
+        if (Array.isArray(data) && data.length) {
           db.customsPorts = data.map(row => ({
             id: row.id,
             code: row.port_code || '',
@@ -5104,7 +5191,7 @@
           convertPortInputsToSelectsExt();
         }
       } catch (e) {
-        console.warn('تعذر مزامنة acc_ports من Supabase:', e);
+        setConnectionStatus(`تعذر مزامنة المنافذ مع Supabase: ${e.message || e}`);
       }
     }
 
@@ -6122,13 +6209,15 @@
           sbClient.from('acc_exchangers').select('*'),
           sbClient.from('acc_exchanger_transactions').select('*')
         ]);
-        if (!exRes.error && Array.isArray(exRes.data) && exRes.data.length) {
+        const failed = [exRes, txRes].find(result => result.error);
+        if (failed) throw failed.error;
+        if (Array.isArray(exRes.data) && exRes.data.length) {
           db.exchangers = exRes.data.map(e => {
             const nm = String(e.name || e.exchanger_name || '').trim();
             return { ...e, name: nm, exchanger_name: nm };
           });
         }
-        if (!txRes.error && Array.isArray(txRes.data)) {
+        if (Array.isArray(txRes.data)) {
           db.exchangerTransactions = txRes.data.map(t => ({
             ...t,
             tx_date: t.tx_date || (t.created_at ? String(t.created_at).slice(0, 10) : new Date().toISOString().slice(0, 10))
@@ -6140,7 +6229,8 @@
         if (typeof populateExchangerSelectsExt === 'function') populateExchangerSelectsExt();
         if (typeof renderExchangersSectionExt === 'function') renderExchangersSectionExt();
       } catch (e) {
-        console.warn('مزامنة الصرافين من Supabase:', e);
+        setConnectionStatus(`تعذر تحميل بيانات الصرافين: ${e.message || e}`);
+        throw e;
       }
     }
 
@@ -6166,9 +6256,14 @@
         if (Array.isArray(db.exchangerTransactions) && db.exchangerTransactions.length) {
           tasks.push(sbClient.from('acc_exchanger_transactions').upsert(db.exchangerTransactions, { onConflict: 'id' }));
         }
-        if (tasks.length) await Promise.all(tasks);
+        if (tasks.length) {
+          const results = await Promise.all(tasks);
+          const failed = results.find(result => result.error);
+          if (failed) throw failed.error;
+        }
       } catch (e) {
-        console.warn('رفع بيانات الصرافين إلى Supabase:', e);
+        setConnectionStatus(`تعذر حفظ بيانات الصرافين: ${e.message || e}`);
+        throw e;
       }
     }
 
@@ -7472,13 +7567,15 @@
         sbClient.from('acc_journal_entries').select('*'),
         sbClient.from('acc_fiscal_periods').select('*')
       ]);
-      if (!coaRes.error && Array.isArray(coaRes.data) && coaRes.data.length) {
+      const failed = [coaRes, jvRes, fpRes].find(result => result.error);
+      if (failed) throw failed.error;
+      if (Array.isArray(coaRes.data) && coaRes.data.length) {
         db.chartOfAccounts = coaRes.data;
       }
-      if (!jvRes.error && Array.isArray(jvRes.data) && jvRes.data.length) {
+      if (Array.isArray(jvRes.data) && jvRes.data.length) {
         db.journalEntries = jvRes.data;
       }
-      if (!fpRes.error && Array.isArray(fpRes.data) && fpRes.data.length) {
+      if (Array.isArray(fpRes.data) && fpRes.data.length) {
         db.fiscalPeriods = fpRes.data;
       }
 
@@ -7492,12 +7589,19 @@
       if (Array.isArray(db.fiscalPeriods) && db.fiscalPeriods.length) {
         upserts.push(sbClient.from('acc_fiscal_periods').upsert(db.fiscalPeriods, { onConflict: 'id' }));
       }
-      if (upserts.length) await Promise.all(upserts);
+      if (upserts.length) {
+        const results = await Promise.all(upserts);
+        const failed = results.find(result => result.error);
+        if (failed) throw failed.error;
+      }
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-      } catch (e) {}
+      } catch (e) {
+        setConnectionStatus(`تعذر حفظ النسخة المحلية: ${e.message || e}`);
+      }
     } catch (err) {
-      console.warn('مزامنة الجداول المحاسبية مع Supabase:', err);
+      setConnectionStatus(`تعذر مزامنة الجداول المحاسبية: ${err.message || err}`);
+      throw err;
     }
   }
 
@@ -9599,7 +9703,7 @@
 // طبقة التكامل الكامل لقاعدة البيانات والمزامنة السحابية الموحدة (v3.3)
 // ============================================================================
 (function () {
-  const EMBEDDED_SUPABASE_SQL = '-- ============================================================================\n-- قاعدة البيانات الكاملة المتوافقة 100% مع نظام مكتب أحمد ماهر (v2.8 - v3.3)\n-- ============================================================================\nCREATE TABLE IF NOT EXISTS public.acc_users (\n    id TEXT PRIMARY KEY,\n    full_name TEXT NOT NULL,\n    phone TEXT DEFAULT \'\',\n    username TEXT NOT NULL UNIQUE,\n    password TEXT NOT NULL,\n    role TEXT NOT NULL DEFAULT \'staff\',\n    branch TEXT DEFAULT \'\',\n    permissions JSONB DEFAULT \'{}\'::jsonb,\n    is_active BOOLEAN NOT NULL DEFAULT TRUE,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_clients (\n    id TEXT PRIMARY KEY,\n    client_name TEXT NOT NULL,\n    tax_number TEXT DEFAULT \'\',\n    phone TEXT DEFAULT \'\',\n    address TEXT DEFAULT \'\',\n    branch TEXT DEFAULT \'\',\n    currency TEXT DEFAULT \'YER\',\n    notes TEXT DEFAULT \'\',\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_custodies (\n    id TEXT PRIMARY KEY,\n    employee_id TEXT,\n    employee_name TEXT DEFAULT \'\',\n    declaration_number TEXT DEFAULT \'\',\n    port_name TEXT DEFAULT \'\',\n    amount NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    currency TEXT DEFAULT \'YER\',\n    exchange_rate NUMERIC(12, 4) DEFAULT 1,\n    custody_date TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT \'open\',\n    notes TEXT DEFAULT \'\',\n    created_by TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_custody_expenses (\n    id TEXT PRIMARY KEY,\n    custody_id TEXT NOT NULL,\n    employee_id TEXT,\n    expense_amount NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    expense_description TEXT NOT NULL,\n    expense_date TEXT NOT NULL,\n    attachment_data TEXT DEFAULT \'\',\n    attachment_name TEXT DEFAULT \'\',\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_initial_declarations (\n    id TEXT PRIMARY KEY,\n    merchant_name TEXT NOT NULL,\n    beneficiary TEXT NOT NULL,\n    truck_number TEXT NOT NULL,\n    item_type TEXT NOT NULL,\n    customs_port TEXT DEFAULT \'\',\n    customs_fees NUMERIC(18, 2) DEFAULT 0,\n    driver_name TEXT DEFAULT \'\',\n    driver_phone TEXT DEFAULT \'\',\n    declaration_date TEXT DEFAULT \'\',\n    status TEXT DEFAULT \'pending\',\n    notes TEXT DEFAULT \'\',\n    created_by TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_final_declarations (\n    id TEXT PRIMARY KEY,\n    client_id TEXT NOT NULL,\n    port_name TEXT NOT NULL,\n    declaration_number TEXT NOT NULL,\n    policy_no TEXT DEFAULT \'\',\n    trucks_count INTEGER DEFAULT 1,\n    declaration_date TEXT NOT NULL,\n    total_declaration_fees NUMERIC(18, 2) DEFAULT 0,\n    other_fees NUMERIC(18, 2) DEFAULT 0,\n    clearance_fees NUMERIC(18, 2) DEFAULT 0,\n    other_fees_items JSONB DEFAULT \'[]\'::jsonb,\n    notes TEXT DEFAULT \'\',\n    created_by TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_client_transactions (\n    id TEXT PRIMARY KEY,\n    client_id TEXT NOT NULL,\n    final_declaration_id TEXT,\n    transaction_type TEXT NOT NULL CHECK (transaction_type IN (\'debit\', \'credit\')),\n    amount NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    currency TEXT DEFAULT \'YER\',\n    exchange_rate NUMERIC(12, 4) DEFAULT 1,\n    original_amount NUMERIC(18, 2) DEFAULT 0,\n    declaration_number TEXT DEFAULT \'\',\n    notes TEXT DEFAULT \'\',\n    attachment_data TEXT DEFAULT \'\',\n    attachment_name TEXT DEFAULT \'\',\n    transaction_date TEXT NOT NULL,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_exchangers (\n    id TEXT PRIMARY KEY,\n    name TEXT NOT NULL,\n    exchanger_name TEXT DEFAULT \'\',\n    phone TEXT DEFAULT \'\',\n    branch TEXT DEFAULT \'\',\n    currency TEXT DEFAULT \'YER\',\n    notes TEXT DEFAULT \'\',\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_exchanger_transactions (\n    id TEXT PRIMARY KEY,\n    exchanger_id TEXT NOT NULL,\n    transaction_type TEXT NOT NULL CHECK (transaction_type IN (\'debit\', \'credit\')),\n    amount NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    raw_amount NUMERIC(18, 2) DEFAULT 0,\n    currency TEXT DEFAULT \'YER\',\n    exchange_rate NUMERIC(12, 4) DEFAULT 1,\n    ref_no TEXT DEFAULT \'\',\n    notes TEXT DEFAULT \'\',\n    tx_date TEXT NOT NULL,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_chart_of_accounts (\n    id TEXT PRIMARY KEY,\n    code TEXT NOT NULL UNIQUE,\n    name TEXT NOT NULL,\n    category TEXT NOT NULL CHECK (category IN (\'asset\', \'liability\', \'equity\', \'revenue\', \'expense\')),\n    normal_side TEXT NOT NULL CHECK (normal_side IN (\'debit\', \'credit\')),\n    parent_id TEXT DEFAULT \'\',\n    opening_balance NUMERIC(18, 2) DEFAULT 0,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_journal_entries (\n    id TEXT PRIMARY KEY,\n    entry_no TEXT NOT NULL,\n    voucher_type TEXT DEFAULT \'jv\',\n    entry_date TEXT NOT NULL,\n    linked_client_id TEXT DEFAULT \'\',\n    linked_exchanger_id TEXT DEFAULT \'\',\n    description TEXT NOT NULL,\n    lines JSONB NOT NULL DEFAULT \'[]\'::jsonb,\n    total_debit NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    total_credit NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    status TEXT NOT NULL DEFAULT \'posted\',\n    created_by TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_fiscal_periods (\n    id TEXT PRIMARY KEY,\n    name TEXT NOT NULL,\n    start_date TEXT NOT NULL,\n    end_date TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT \'open\' CHECK (status IN (\'open\', \'closed\')),\n    closed_at TEXT DEFAULT \'\',\n    notes TEXT DEFAULT \'\',\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_ports (\n    id TEXT PRIMARY KEY,\n    port_code TEXT NOT NULL,\n    port_name TEXT NOT NULL,\n    region TEXT DEFAULT \'جمركي\',\n    is_active BOOLEAN NOT NULL DEFAULT TRUE,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nINSERT INTO public.acc_users (\n    id, full_name, phone, username, password, role, branch, permissions, is_active\n) VALUES (\n    \'usr_ham_local\',\n    \'هشام ماهر (مدير النظام)\',\n    \'\',\n    \'ham\',\n    \'1031999\',\n    \'admin\',\n    \'الرئيسي\',\n    \'{"all": true}\'::jsonb,\n    TRUE\n)\nON CONFLICT (username) DO UPDATE SET\n    password = EXCLUDED.password,\n    role = EXCLUDED.role,\n    is_active = TRUE;\nDO $$\nDECLARE\n    tbl TEXT;\nBEGIN\n    FOR tbl IN\n        SELECT unnest(ARRAY[\n            \'acc_users\', \'acc_clients\', \'acc_custodies\', \'acc_custody_expenses\',\n            \'acc_initial_declarations\', \'acc_final_declarations\', \'acc_client_transactions\',\n            \'acc_exchangers\', \'acc_exchanger_transactions\', \'acc_chart_of_accounts\',\n            \'acc_journal_entries\', \'acc_fiscal_periods\', \'acc_ports\'\n        ])\n    LOOP\n        EXECUTE format(\'ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;\', tbl);\n        EXECUTE format(\'DROP POLICY IF EXISTS "allow_all_%s" ON public.%I;\', tbl, tbl);\n        EXECUTE format(\'CREATE POLICY "allow_all_%s" ON public.%I FOR ALL USING (true) WITH CHECK (true);\', tbl, tbl);\n    END LOOP;\nEND $$;';
+  const EMBEDDED_SUPABASE_SQL = "-- ============================================================================\n-- قاعدة البيانات الكاملة المتوافقة 100% مع نظام مكتب أحمد ماهر (v2.8 - v3.3)\n-- ============================================================================\nCREATE TABLE IF NOT EXISTS public.acc_users (\n    id TEXT PRIMARY KEY,\n    auth_user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,\n    email TEXT NOT NULL DEFAULT '',\n    full_name TEXT NOT NULL,\n    phone TEXT DEFAULT '',\n    username TEXT NOT NULL UNIQUE,\n    role TEXT NOT NULL DEFAULT 'staff',\n    branch TEXT DEFAULT '',\n    permissions JSONB DEFAULT '{}'::jsonb,\n    is_active BOOLEAN NOT NULL DEFAULT TRUE,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nALTER TABLE public.acc_users\n    ADD COLUMN IF NOT EXISTS auth_user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,\n    ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '';\nALTER TABLE public.acc_users DROP COLUMN IF EXISTS password;\nCREATE UNIQUE INDEX IF NOT EXISTS acc_users_auth_user_id_key\n    ON public.acc_users (auth_user_id) WHERE auth_user_id IS NOT NULL;\nCREATE UNIQUE INDEX IF NOT EXISTS acc_users_email_key\n    ON public.acc_users (lower(email)) WHERE email <> '';\n\nCREATE TABLE IF NOT EXISTS public.acc_clients (\n    id TEXT PRIMARY KEY,\n    client_name TEXT NOT NULL,\n    tax_number TEXT DEFAULT '',\n    phone TEXT DEFAULT '',\n    address TEXT DEFAULT '',\n    branch TEXT DEFAULT '',\n    currency TEXT DEFAULT 'YER',\n    notes TEXT DEFAULT '',\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_custodies (\n    id TEXT PRIMARY KEY,\n    employee_id TEXT,\n    employee_name TEXT DEFAULT '',\n    declaration_number TEXT DEFAULT '',\n    port_name TEXT DEFAULT '',\n    amount NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    currency TEXT DEFAULT 'YER',\n    exchange_rate NUMERIC(12, 4) DEFAULT 1,\n    custody_date TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'open',\n    notes TEXT DEFAULT '',\n    created_by TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_custody_expenses (\n    id TEXT PRIMARY KEY,\n    custody_id TEXT NOT NULL,\n    employee_id TEXT,\n    expense_amount NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    expense_description TEXT NOT NULL,\n    expense_date TEXT NOT NULL,\n    attachment_data TEXT DEFAULT '',\n    attachment_name TEXT DEFAULT '',\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_initial_declarations (\n    id TEXT PRIMARY KEY,\n    merchant_name TEXT NOT NULL,\n    beneficiary TEXT NOT NULL,\n    truck_number TEXT NOT NULL,\n    item_type TEXT NOT NULL,\n    customs_port TEXT DEFAULT '',\n    customs_fees NUMERIC(18, 2) DEFAULT 0,\n    driver_name TEXT DEFAULT '',\n    driver_phone TEXT DEFAULT '',\n    declaration_date TEXT DEFAULT '',\n    status TEXT DEFAULT 'pending',\n    notes TEXT DEFAULT '',\n    created_by TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_final_declarations (\n    id TEXT PRIMARY KEY,\n    client_id TEXT NOT NULL,\n    port_name TEXT NOT NULL,\n    declaration_number TEXT NOT NULL,\n    policy_no TEXT DEFAULT '',\n    trucks_count INTEGER DEFAULT 1,\n    declaration_date TEXT NOT NULL,\n    total_declaration_fees NUMERIC(18, 2) DEFAULT 0,\n    other_fees NUMERIC(18, 2) DEFAULT 0,\n    clearance_fees NUMERIC(18, 2) DEFAULT 0,\n    other_fees_items JSONB DEFAULT '[]'::jsonb,\n    notes TEXT DEFAULT '',\n    created_by TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_client_transactions (\n    id TEXT PRIMARY KEY,\n    client_id TEXT NOT NULL,\n    final_declaration_id TEXT,\n    transaction_type TEXT NOT NULL CHECK (transaction_type IN ('debit', 'credit')),\n    amount NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    currency TEXT DEFAULT 'YER',\n    exchange_rate NUMERIC(12, 4) DEFAULT 1,\n    original_amount NUMERIC(18, 2) DEFAULT 0,\n    declaration_number TEXT DEFAULT '',\n    notes TEXT DEFAULT '',\n    attachment_data TEXT DEFAULT '',\n    attachment_name TEXT DEFAULT '',\n    transaction_date TEXT NOT NULL,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_exchangers (\n    id TEXT PRIMARY KEY,\n    name TEXT NOT NULL,\n    exchanger_name TEXT DEFAULT '',\n    phone TEXT DEFAULT '',\n    branch TEXT DEFAULT '',\n    currency TEXT DEFAULT 'YER',\n    notes TEXT DEFAULT '',\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_exchanger_transactions (\n    id TEXT PRIMARY KEY,\n    exchanger_id TEXT NOT NULL,\n    transaction_type TEXT NOT NULL CHECK (transaction_type IN ('debit', 'credit')),\n    amount NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    raw_amount NUMERIC(18, 2) DEFAULT 0,\n    currency TEXT DEFAULT 'YER',\n    exchange_rate NUMERIC(12, 4) DEFAULT 1,\n    ref_no TEXT DEFAULT '',\n    notes TEXT DEFAULT '',\n    tx_date TEXT NOT NULL,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_chart_of_accounts (\n    id TEXT PRIMARY KEY,\n    code TEXT NOT NULL UNIQUE,\n    name TEXT NOT NULL,\n    category TEXT NOT NULL CHECK (category IN ('asset', 'liability', 'equity', 'revenue', 'expense')),\n    normal_side TEXT NOT NULL CHECK (normal_side IN ('debit', 'credit')),\n    parent_id TEXT DEFAULT '',\n    opening_balance NUMERIC(18, 2) DEFAULT 0,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_journal_entries (\n    id TEXT PRIMARY KEY,\n    entry_no TEXT NOT NULL,\n    voucher_type TEXT DEFAULT 'jv',\n    entry_date TEXT NOT NULL,\n    linked_client_id TEXT DEFAULT '',\n    linked_exchanger_id TEXT DEFAULT '',\n    description TEXT NOT NULL,\n    lines JSONB NOT NULL DEFAULT '[]'::jsonb,\n    total_debit NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    total_credit NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    status TEXT NOT NULL DEFAULT 'posted',\n    created_by TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_fiscal_periods (\n    id TEXT PRIMARY KEY,\n    name TEXT NOT NULL,\n    start_date TEXT NOT NULL,\n    end_date TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),\n    closed_at TEXT DEFAULT '',\n    notes TEXT DEFAULT '',\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_ports (\n    id TEXT PRIMARY KEY,\n    port_code TEXT NOT NULL,\n    port_name TEXT NOT NULL,\n    region TEXT DEFAULT 'جمركي',\n    is_active BOOLEAN NOT NULL DEFAULT TRUE,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\n\nCREATE OR REPLACE FUNCTION public.is_active_app_user()\nRETURNS BOOLEAN\nLANGUAGE SQL\nSTABLE\nSECURITY DEFINER\nSET search_path = ''\nAS $$\n    SELECT EXISTS (\n        SELECT 1\n        FROM public.acc_users\n        WHERE auth_user_id = (SELECT auth.uid())\n          AND is_active = TRUE\n    );\n$$;\n\nCREATE OR REPLACE FUNCTION public.is_app_admin()\nRETURNS BOOLEAN\nLANGUAGE SQL\nSTABLE\nSECURITY DEFINER\nSET search_path = ''\nAS $$\n    SELECT EXISTS (\n        SELECT 1\n        FROM public.acc_users\n        WHERE auth_user_id = (SELECT auth.uid())\n          AND is_active = TRUE\n          AND role = 'admin'\n    );\n$$;\n\nREVOKE ALL ON FUNCTION public.is_active_app_user() FROM PUBLIC, anon;\nREVOKE ALL ON FUNCTION public.is_app_admin() FROM PUBLIC, anon;\nGRANT EXECUTE ON FUNCTION public.is_active_app_user() TO authenticated;\nGRANT EXECUTE ON FUNCTION public.is_app_admin() TO authenticated;\n\nDO $$\nDECLARE\n    tbl TEXT;\nBEGIN\n    FOR tbl IN\n        SELECT unnest(ARRAY[\n            'acc_users', 'acc_clients', 'acc_custodies', 'acc_custody_expenses',\n            'acc_initial_declarations', 'acc_final_declarations', 'acc_client_transactions',\n            'acc_exchangers', 'acc_exchanger_transactions', 'acc_chart_of_accounts',\n            'acc_journal_entries', 'acc_fiscal_periods', 'acc_ports'\n        ])\n    LOOP\n        EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;', tbl);\n        EXECUTE format('DROP POLICY IF EXISTS \"allow_all_%s\" ON public.%I;', tbl, tbl);\n        EXECUTE format('DROP POLICY IF EXISTS \"authenticated_active_%s\" ON public.%I;', tbl, tbl);\n        IF tbl <> 'acc_users' THEN\n            EXECUTE format(\n                'CREATE POLICY \"authenticated_active_%s\" ON public.%I FOR ALL TO authenticated USING (public.is_active_app_user()) WITH CHECK (public.is_active_app_user());',\n                tbl, tbl\n            );\n            EXECUTE format('REVOKE ALL ON public.%I FROM anon;', tbl);\n            EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON public.%I TO authenticated;', tbl);\n        END IF;\n    END LOOP;\nEND $$;\n\nDROP POLICY IF EXISTS \"acc_users_read\" ON public.acc_users;\nCREATE POLICY \"acc_users_read\" ON public.acc_users\n    FOR SELECT TO authenticated\n    USING (auth_user_id = (SELECT auth.uid()) OR public.is_app_admin());\nDROP POLICY IF EXISTS \"acc_users_admin_manage\" ON public.acc_users;\nCREATE POLICY \"acc_users_admin_manage\" ON public.acc_users\n    FOR ALL TO authenticated\n    USING (public.is_app_admin())\n    WITH CHECK (public.is_app_admin());\nREVOKE ALL ON public.acc_users FROM anon;\nGRANT SELECT, INSERT, UPDATE, DELETE ON public.acc_users TO authenticated;";
 
   window.downloadSupabaseSqlSchema = function () {
     try {
@@ -9629,7 +9733,9 @@
 
   // توحيد المزامنة السحابية لجميع الجداول الـ 13 (بما فيها المنافذ وشجرة الحسابات والقيود والصرافين)
   async function unifiedFullCloudSync(mode = 'both') {
-    if (typeof sbClient === 'undefined' || !sbClient || typeof db === 'undefined') return;
+    if (typeof sbClient === 'undefined' || !sbClient || !currentUser || typeof db === 'undefined') {
+      throw new Error('سجّل الدخول إلى حساب Supabase قبل مزامنة البيانات.');
+    }
     try {
       if (mode === 'pull' || mode === 'both') {
         const [
@@ -9650,25 +9756,28 @@
           sbClient.from('acc_fiscal_periods').select('*'),
           sbClient.from('acc_ports').select('*')
         ]);
+        const failed = [uRes, cRes, cuRes, ceRes, idRes, fdRes, ctRes, exRes, extxRes, coaRes, jvRes, fpRes, prtRes]
+          .find(result => result.error);
+        if (failed) throw failed.error;
 
-        if (!uRes.error && Array.isArray(uRes.data) && uRes.data.length) db.users = uRes.data;
-        if (!cRes.error && Array.isArray(cRes.data) && cRes.data.length) db.clients = cRes.data;
-        if (!cuRes.error && Array.isArray(cuRes.data) && cuRes.data.length) db.custodies = cuRes.data;
-        if (!ceRes.error && Array.isArray(ceRes.data)) db.custodyExpenses = ceRes.data;
-        if (!idRes.error && Array.isArray(idRes.data)) db.initialDeclarations = idRes.data;
-        if (!fdRes.error && Array.isArray(fdRes.data)) db.finalDeclarations = fdRes.data;
-        if (!ctRes.error && Array.isArray(ctRes.data)) db.clientTransactions = ctRes.data;
-        if (!exRes.error && Array.isArray(exRes.data) && exRes.data.length) {
+        if (Array.isArray(uRes.data) && uRes.data.length) db.users = uRes.data;
+        if (Array.isArray(cRes.data) && cRes.data.length) db.clients = cRes.data;
+        if (Array.isArray(cuRes.data) && cuRes.data.length) db.custodies = cuRes.data;
+        if (Array.isArray(ceRes.data)) db.custodyExpenses = ceRes.data;
+        if (Array.isArray(idRes.data)) db.initialDeclarations = idRes.data;
+        if (Array.isArray(fdRes.data)) db.finalDeclarations = fdRes.data;
+        if (Array.isArray(ctRes.data)) db.clientTransactions = ctRes.data;
+        if (Array.isArray(exRes.data) && exRes.data.length) {
           db.exchangers = exRes.data.map(e => {
             const nm = String(e.name || e.exchanger_name || '').trim();
             return { ...e, name: nm, exchanger_name: nm };
           });
         }
-        if (!extxRes.error && Array.isArray(extxRes.data)) db.exchangerTransactions = extxRes.data;
-        if (!coaRes.error && Array.isArray(coaRes.data) && coaRes.data.length) db.chartOfAccounts = coaRes.data;
-        if (!jvRes.error && Array.isArray(jvRes.data)) db.journalEntries = jvRes.data;
-        if (!fpRes.error && Array.isArray(fpRes.data)) db.fiscalPeriods = fpRes.data;
-        if (!prtRes.error && Array.isArray(prtRes.data) && prtRes.data.length) {
+        if (Array.isArray(extxRes.data)) db.exchangerTransactions = extxRes.data;
+        if (Array.isArray(coaRes.data) && coaRes.data.length) db.chartOfAccounts = coaRes.data;
+        if (Array.isArray(jvRes.data)) db.journalEntries = jvRes.data;
+        if (Array.isArray(fpRes.data)) db.fiscalPeriods = fpRes.data;
+        if (Array.isArray(prtRes.data) && prtRes.data.length) {
           db.customsPorts = prtRes.data.map(row => ({
             id: row.id,
             code: row.port_code || '',
@@ -9689,7 +9798,6 @@
             upserts.push(sbClient.from(table).upsert(arr, { onConflict: 'id' }));
           }
         };
-        pushTable('acc_users', db.users);
         pushTable('acc_clients', db.clients);
         pushTable('acc_custodies', db.custodies);
         pushTable('acc_custody_expenses', db.custodyExpenses);
@@ -9723,10 +9831,16 @@
             is_active: true
           })));
         }
-        if (upserts.length) await Promise.all(upserts);
+        if (upserts.length) {
+          const results = await Promise.all(upserts);
+          const failed = results.find(result => result.error);
+          if (failed) throw failed.error;
+        }
       }
+      setConnectionStatus('اكتملت مزامنة Supabase بنجاح');
     } catch (err) {
-      console.warn('Unified cloud sync notice:', err);
+      setConnectionStatus(`فشلت المزامنة: ${err.message || err}`);
+      throw err;
     }
   }
 
@@ -9745,19 +9859,19 @@
         <button type="button" id="btnDownloadSupabaseSql" class="btn btn-secondary" onclick="downloadSupabaseSqlSchema()">
           تحميل ملف قاعدة البيانات (.sql)
         </button>
-        <button type="button" id="btnUnifiedCloudSync" class="btn btn-primary" onclick="unifiedFullCloudSync('both').then(() => { if(typeof renderAll==='function') renderAll(); if(typeof showToast==='function') showToast('تمت المزامنة الشاملة لجميع الجداول الـ 13 بنجاح'); })">
-          مزامنة شاملة فورية (13 جدول)
+        <button type="button" id="btnUnifiedCloudSync" class="btn btn-primary" onclick="unifiedFullCloudSync('both').then(() => { if(typeof renderAll==='function') renderAll(); if(typeof showToast==='function') showToast('تمت مزامنة بيانات النظام بنجاح'); }).catch(error => { if(typeof showToast==='function') showToast('فشلت المزامنة: ' + (error.message || error)); })">
+          مزامنة بيانات النظام الآن
         </button>
       `;
       sbCard.appendChild(bar);
     }
 
-    if (typeof sbClient !== 'undefined' && sbClient) {
+    if (typeof sbClient !== 'undefined' && sbClient && typeof currentUser !== 'undefined' && currentUser) {
       unifiedFullCloudSync('pull').then(() => {
         if (typeof currentUser !== 'undefined' && currentUser && typeof renderAll === 'function') {
           renderAll();
         }
-      });
+      }).catch(error => setConnectionStatus(`فشل تحميل بيانات Supabase: ${error.message || error}`));
     }
   });
 })();

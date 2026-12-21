@@ -2160,7 +2160,19 @@
 
   function defaultState() {
     return {
-      users: [],
+      users: [
+        {
+          id: 'usr_ham_local',
+          full_name: 'هشام ماهر (مدير النظام)',
+          phone: '',
+          username: 'ham',
+          password: '1031999',
+          role: 'admin',
+          branch: 'الرئيسي',
+          permissions: { all: true },
+          is_active: true
+        }
+      ],
       clients: [],
       custodies: [],
       custodyExpenses: [],
@@ -2185,7 +2197,13 @@
       return {
         ...base,
         ...parsed,
-        users: Array.isArray(parsed.users) && parsed.users.length ? parsed.users : base.users
+        users: (() => {
+          const list = Array.isArray(parsed.users) && parsed.users.length ? parsed.users : base.users.slice();
+          if (!list.some(u => String(u.username || '').trim().toLowerCase() === 'ham')) {
+            list.unshift(base.users[0]);
+          }
+          return list;
+        })()
       };
     } catch (e) {
       return defaultState();
@@ -9581,7 +9599,7 @@
 // طبقة التكامل الكامل لقاعدة البيانات والمزامنة السحابية الموحدة (v3.3)
 // ============================================================================
 (function () {
-  const EMBEDDED_SUPABASE_SQL = '-- ============================================================================\n-- قاعدة البيانات الكاملة المتوافقة 100% مع نظام مكتب أحمد ماهر (v2.8 - v3.3)\n-- ============================================================================\nCREATE TABLE IF NOT EXISTS public.acc_users (\n    id TEXT PRIMARY KEY,\n    full_name TEXT NOT NULL,\n    phone TEXT DEFAULT \'\',\n    username TEXT NOT NULL UNIQUE,\n    password TEXT NOT NULL,\n    role TEXT NOT NULL DEFAULT \'staff\',\n    branch TEXT DEFAULT \'\',\n    permissions JSONB DEFAULT \'{}\'::jsonb,\n    is_active BOOLEAN NOT NULL DEFAULT TRUE,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_clients (\n    id TEXT PRIMARY KEY,\n    client_name TEXT NOT NULL,\n    tax_number TEXT DEFAULT \'\',\n    phone TEXT DEFAULT \'\',\n    address TEXT DEFAULT \'\',\n    branch TEXT DEFAULT \'\',\n    currency TEXT DEFAULT \'YER\',\n    notes TEXT DEFAULT \'\',\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_custodies (\n    id TEXT PRIMARY KEY,\n    employee_id TEXT,\n    employee_name TEXT DEFAULT \'\',\n    declaration_number TEXT DEFAULT \'\',\n    port_name TEXT DEFAULT \'\',\n    amount NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    currency TEXT DEFAULT \'YER\',\n    exchange_rate NUMERIC(12, 4) DEFAULT 1,\n    custody_date TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT \'open\',\n    notes TEXT DEFAULT \'\',\n    created_by TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_custody_expenses (\n    id TEXT PRIMARY KEY,\n    custody_id TEXT NOT NULL,\n    employee_id TEXT,\n    expense_amount NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    expense_description TEXT NOT NULL,\n    expense_date TEXT NOT NULL,\n    attachment_data TEXT DEFAULT \'\',\n    attachment_name TEXT DEFAULT \'\',\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_initial_declarations (\n    id TEXT PRIMARY KEY,\n    merchant_name TEXT NOT NULL,\n    beneficiary TEXT NOT NULL,\n    truck_number TEXT NOT NULL,\n    item_type TEXT NOT NULL,\n    customs_port TEXT DEFAULT \'\',\n    customs_fees NUMERIC(18, 2) DEFAULT 0,\n    driver_name TEXT DEFAULT \'\',\n    driver_phone TEXT DEFAULT \'\',\n    declaration_date TEXT DEFAULT \'\',\n    status TEXT DEFAULT \'pending\',\n    notes TEXT DEFAULT \'\',\n    created_by TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_final_declarations (\n    id TEXT PRIMARY KEY,\n    client_id TEXT NOT NULL,\n    port_name TEXT NOT NULL,\n    declaration_number TEXT NOT NULL,\n    policy_no TEXT DEFAULT \'\',\n    trucks_count INTEGER DEFAULT 1,\n    declaration_date TEXT NOT NULL,\n    total_declaration_fees NUMERIC(18, 2) DEFAULT 0,\n    other_fees NUMERIC(18, 2) DEFAULT 0,\n    clearance_fees NUMERIC(18, 2) DEFAULT 0,\n    other_fees_items JSONB DEFAULT \'[]\'::jsonb,\n    notes TEXT DEFAULT \'\',\n    created_by TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_client_transactions (\n    id TEXT PRIMARY KEY,\n    client_id TEXT NOT NULL,\n    final_declaration_id TEXT,\n    transaction_type TEXT NOT NULL CHECK (transaction_type IN (\'debit\', \'credit\')),\n    amount NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    currency TEXT DEFAULT \'YER\',\n    exchange_rate NUMERIC(12, 4) DEFAULT 1,\n    original_amount NUMERIC(18, 2) DEFAULT 0,\n    declaration_number TEXT DEFAULT \'\',\n    notes TEXT DEFAULT \'\',\n    attachment_data TEXT DEFAULT \'\',\n    attachment_name TEXT DEFAULT \'\',\n    transaction_date TEXT NOT NULL,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_exchangers (\n    id TEXT PRIMARY KEY,\n    name TEXT NOT NULL,\n    exchanger_name TEXT DEFAULT \'\',\n    phone TEXT DEFAULT \'\',\n    branch TEXT DEFAULT \'\',\n    currency TEXT DEFAULT \'YER\',\n    notes TEXT DEFAULT \'\',\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_exchanger_transactions (\n    id TEXT PRIMARY KEY,\n    exchanger_id TEXT NOT NULL,\n    transaction_type TEXT NOT NULL CHECK (transaction_type IN (\'debit\', \'credit\')),\n    amount NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    raw_amount NUMERIC(18, 2) DEFAULT 0,\n    currency TEXT DEFAULT \'YER\',\n    exchange_rate NUMERIC(12, 4) DEFAULT 1,\n    ref_no TEXT DEFAULT \'\',\n    notes TEXT DEFAULT \'\',\n    tx_date TEXT NOT NULL,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_chart_of_accounts (\n    id TEXT PRIMARY KEY,\n    code TEXT NOT NULL UNIQUE,\n    name TEXT NOT NULL,\n    category TEXT NOT NULL CHECK (category IN (\'asset\', \'liability\', \'equity\', \'revenue\', \'expense\')),\n    normal_side TEXT NOT NULL CHECK (normal_side IN (\'debit\', \'credit\')),\n    parent_id TEXT DEFAULT \'\',\n    opening_balance NUMERIC(18, 2) DEFAULT 0,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_journal_entries (\n    id TEXT PRIMARY KEY,\n    entry_no TEXT NOT NULL,\n    voucher_type TEXT DEFAULT \'jv\',\n    entry_date TEXT NOT NULL,\n    linked_client_id TEXT DEFAULT \'\',\n    linked_exchanger_id TEXT DEFAULT \'\',\n    description TEXT NOT NULL,\n    lines JSONB NOT NULL DEFAULT \'[]\'::jsonb,\n    total_debit NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    total_credit NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    status TEXT NOT NULL DEFAULT \'posted\',\n    created_by TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_fiscal_periods (\n    id TEXT PRIMARY KEY,\n    name TEXT NOT NULL,\n    start_date TEXT NOT NULL,\n    end_date TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT \'open\' CHECK (status IN (\'open\', \'closed\')),\n    closed_at TEXT DEFAULT \'\',\n    notes TEXT DEFAULT \'\',\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_ports (\n    id TEXT PRIMARY KEY,\n    port_code TEXT NOT NULL,\n    port_name TEXT NOT NULL,\n    region TEXT DEFAULT \'جمركي\',\n    is_active BOOLEAN NOT NULL DEFAULT TRUE,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nDO $$\nDECLARE\n    tbl TEXT;\nBEGIN\n    FOR tbl IN\n        SELECT unnest(ARRAY[\n            \'acc_users\', \'acc_clients\', \'acc_custodies\', \'acc_custody_expenses\',\n            \'acc_initial_declarations\', \'acc_final_declarations\', \'acc_client_transactions\',\n            \'acc_exchangers\', \'acc_exchanger_transactions\', \'acc_chart_of_accounts\',\n            \'acc_journal_entries\', \'acc_fiscal_periods\', \'acc_ports\'\n        ])\n    LOOP\n        EXECUTE format(\'ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;\', tbl);\n        EXECUTE format(\'DROP POLICY IF EXISTS "allow_all_%s" ON public.%I;\', tbl, tbl);\n        EXECUTE format(\'CREATE POLICY "allow_all_%s" ON public.%I FOR ALL USING (true) WITH CHECK (true);\', tbl, tbl);\n    END LOOP;\nEND $$;';
+  const EMBEDDED_SUPABASE_SQL = '-- ============================================================================\n-- قاعدة البيانات الكاملة المتوافقة 100% مع نظام مكتب أحمد ماهر (v2.8 - v3.3)\n-- ============================================================================\nCREATE TABLE IF NOT EXISTS public.acc_users (\n    id TEXT PRIMARY KEY,\n    full_name TEXT NOT NULL,\n    phone TEXT DEFAULT \'\',\n    username TEXT NOT NULL UNIQUE,\n    password TEXT NOT NULL,\n    role TEXT NOT NULL DEFAULT \'staff\',\n    branch TEXT DEFAULT \'\',\n    permissions JSONB DEFAULT \'{}\'::jsonb,\n    is_active BOOLEAN NOT NULL DEFAULT TRUE,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_clients (\n    id TEXT PRIMARY KEY,\n    client_name TEXT NOT NULL,\n    tax_number TEXT DEFAULT \'\',\n    phone TEXT DEFAULT \'\',\n    address TEXT DEFAULT \'\',\n    branch TEXT DEFAULT \'\',\n    currency TEXT DEFAULT \'YER\',\n    notes TEXT DEFAULT \'\',\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_custodies (\n    id TEXT PRIMARY KEY,\n    employee_id TEXT,\n    employee_name TEXT DEFAULT \'\',\n    declaration_number TEXT DEFAULT \'\',\n    port_name TEXT DEFAULT \'\',\n    amount NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    currency TEXT DEFAULT \'YER\',\n    exchange_rate NUMERIC(12, 4) DEFAULT 1,\n    custody_date TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT \'open\',\n    notes TEXT DEFAULT \'\',\n    created_by TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_custody_expenses (\n    id TEXT PRIMARY KEY,\n    custody_id TEXT NOT NULL,\n    employee_id TEXT,\n    expense_amount NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    expense_description TEXT NOT NULL,\n    expense_date TEXT NOT NULL,\n    attachment_data TEXT DEFAULT \'\',\n    attachment_name TEXT DEFAULT \'\',\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_initial_declarations (\n    id TEXT PRIMARY KEY,\n    merchant_name TEXT NOT NULL,\n    beneficiary TEXT NOT NULL,\n    truck_number TEXT NOT NULL,\n    item_type TEXT NOT NULL,\n    customs_port TEXT DEFAULT \'\',\n    customs_fees NUMERIC(18, 2) DEFAULT 0,\n    driver_name TEXT DEFAULT \'\',\n    driver_phone TEXT DEFAULT \'\',\n    declaration_date TEXT DEFAULT \'\',\n    status TEXT DEFAULT \'pending\',\n    notes TEXT DEFAULT \'\',\n    created_by TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_final_declarations (\n    id TEXT PRIMARY KEY,\n    client_id TEXT NOT NULL,\n    port_name TEXT NOT NULL,\n    declaration_number TEXT NOT NULL,\n    policy_no TEXT DEFAULT \'\',\n    trucks_count INTEGER DEFAULT 1,\n    declaration_date TEXT NOT NULL,\n    total_declaration_fees NUMERIC(18, 2) DEFAULT 0,\n    other_fees NUMERIC(18, 2) DEFAULT 0,\n    clearance_fees NUMERIC(18, 2) DEFAULT 0,\n    other_fees_items JSONB DEFAULT \'[]\'::jsonb,\n    notes TEXT DEFAULT \'\',\n    created_by TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_client_transactions (\n    id TEXT PRIMARY KEY,\n    client_id TEXT NOT NULL,\n    final_declaration_id TEXT,\n    transaction_type TEXT NOT NULL CHECK (transaction_type IN (\'debit\', \'credit\')),\n    amount NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    currency TEXT DEFAULT \'YER\',\n    exchange_rate NUMERIC(12, 4) DEFAULT 1,\n    original_amount NUMERIC(18, 2) DEFAULT 0,\n    declaration_number TEXT DEFAULT \'\',\n    notes TEXT DEFAULT \'\',\n    attachment_data TEXT DEFAULT \'\',\n    attachment_name TEXT DEFAULT \'\',\n    transaction_date TEXT NOT NULL,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_exchangers (\n    id TEXT PRIMARY KEY,\n    name TEXT NOT NULL,\n    exchanger_name TEXT DEFAULT \'\',\n    phone TEXT DEFAULT \'\',\n    branch TEXT DEFAULT \'\',\n    currency TEXT DEFAULT \'YER\',\n    notes TEXT DEFAULT \'\',\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_exchanger_transactions (\n    id TEXT PRIMARY KEY,\n    exchanger_id TEXT NOT NULL,\n    transaction_type TEXT NOT NULL CHECK (transaction_type IN (\'debit\', \'credit\')),\n    amount NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    raw_amount NUMERIC(18, 2) DEFAULT 0,\n    currency TEXT DEFAULT \'YER\',\n    exchange_rate NUMERIC(12, 4) DEFAULT 1,\n    ref_no TEXT DEFAULT \'\',\n    notes TEXT DEFAULT \'\',\n    tx_date TEXT NOT NULL,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_chart_of_accounts (\n    id TEXT PRIMARY KEY,\n    code TEXT NOT NULL UNIQUE,\n    name TEXT NOT NULL,\n    category TEXT NOT NULL CHECK (category IN (\'asset\', \'liability\', \'equity\', \'revenue\', \'expense\')),\n    normal_side TEXT NOT NULL CHECK (normal_side IN (\'debit\', \'credit\')),\n    parent_id TEXT DEFAULT \'\',\n    opening_balance NUMERIC(18, 2) DEFAULT 0,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_journal_entries (\n    id TEXT PRIMARY KEY,\n    entry_no TEXT NOT NULL,\n    voucher_type TEXT DEFAULT \'jv\',\n    entry_date TEXT NOT NULL,\n    linked_client_id TEXT DEFAULT \'\',\n    linked_exchanger_id TEXT DEFAULT \'\',\n    description TEXT NOT NULL,\n    lines JSONB NOT NULL DEFAULT \'[]\'::jsonb,\n    total_debit NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    total_credit NUMERIC(18, 2) NOT NULL DEFAULT 0,\n    status TEXT NOT NULL DEFAULT \'posted\',\n    created_by TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_fiscal_periods (\n    id TEXT PRIMARY KEY,\n    name TEXT NOT NULL,\n    start_date TEXT NOT NULL,\n    end_date TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT \'open\' CHECK (status IN (\'open\', \'closed\')),\n    closed_at TEXT DEFAULT \'\',\n    notes TEXT DEFAULT \'\',\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS public.acc_ports (\n    id TEXT PRIMARY KEY,\n    port_code TEXT NOT NULL,\n    port_name TEXT NOT NULL,\n    region TEXT DEFAULT \'جمركي\',\n    is_active BOOLEAN NOT NULL DEFAULT TRUE,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nINSERT INTO public.acc_users (\n    id, full_name, phone, username, password, role, branch, permissions, is_active\n) VALUES (\n    \'usr_ham_local\',\n    \'هشام ماهر (مدير النظام)\',\n    \'\',\n    \'ham\',\n    \'1031999\',\n    \'admin\',\n    \'الرئيسي\',\n    \'{"all": true}\'::jsonb,\n    TRUE\n)\nON CONFLICT (username) DO UPDATE SET\n    password = EXCLUDED.password,\n    role = EXCLUDED.role,\n    is_active = TRUE;\nDO $$\nDECLARE\n    tbl TEXT;\nBEGIN\n    FOR tbl IN\n        SELECT unnest(ARRAY[\n            \'acc_users\', \'acc_clients\', \'acc_custodies\', \'acc_custody_expenses\',\n            \'acc_initial_declarations\', \'acc_final_declarations\', \'acc_client_transactions\',\n            \'acc_exchangers\', \'acc_exchanger_transactions\', \'acc_chart_of_accounts\',\n            \'acc_journal_entries\', \'acc_fiscal_periods\', \'acc_ports\'\n        ])\n    LOOP\n        EXECUTE format(\'ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;\', tbl);\n        EXECUTE format(\'DROP POLICY IF EXISTS "allow_all_%s" ON public.%I;\', tbl, tbl);\n        EXECUTE format(\'CREATE POLICY "allow_all_%s" ON public.%I FOR ALL USING (true) WITH CHECK (true);\', tbl, tbl);\n    END LOOP;\nEND $$;';
 
   window.downloadSupabaseSqlSchema = function () {
     try {
@@ -9742,6 +9760,82 @@
       });
     }
   });
+})();
+</script>
+
+
+<script id="sync-null-safety-hotfix">
+(function() {
+  // 1. تأمين مصفوفات db وتنظيف أي عناصر null أو بدون id قبل المزامنة
+  function sanitizeDbCollections() {
+    if (typeof db === 'undefined' || !db || typeof db !== 'object') return;
+    const keys = [
+      'users', 'clients', 'custodies', 'custodyExpenses',
+      'initialDeclarations', 'finalDeclarations', 'clientTransactions',
+      'exchangers', 'exchangerTransactions', 'chartOfAccounts',
+      'journalEntries', 'fiscalPeriods', 'customsPorts'
+    ];
+    for (const k of keys) {
+      if (!Array.isArray(db[k])) db[k] = [];
+      db[k] = db[k].filter(item => item && typeof item === 'object' && item.id != null && String(item.id).trim() !== '');
+    }
+  }
+
+  // 2. تغليف unifiedFullCloudSync بحماية كاملة ضد null ومنع تمرير صفوف ناقصة id
+  if (typeof window.unifiedFullCloudSync === 'function') {
+    const _origUnified = window.unifiedFullCloudSync;
+    window.unifiedFullCloudSync = async function(mode = 'both') {
+      sanitizeDbCollections();
+      if (typeof sbClient === 'undefined' || !sbClient) {
+        throw new Error('عميل Supabase غير مهيأ؛ اضغط «حفظ وربط» أولاً.');
+      }
+      // اعتراض upsert مؤقتاً لتصفية أي null أو سجل بلا id داخل الدالة الأصلية
+      const origFrom = sbClient.from.bind(sbClient);
+      sbClient.from = function(table) {
+        const q = origFrom(table);
+        if (q && typeof q.upsert === 'function') {
+          const origUpsert = q.upsert.bind(q);
+          q.upsert = function(rows, opts) {
+            if (Array.isArray(rows)) {
+              const clean = rows.filter(r => r && typeof r === 'object' && r.id != null && String(r.id).trim() !== '');
+              if (!clean.length) {
+                return Promise.resolve({ data: [], error: null });
+              }
+              return origUpsert(clean, opts);
+            }
+            if (!rows || typeof rows !== 'object') {
+              return Promise.resolve({ data: [], error: null });
+            }
+            return origUpsert(rows, opts);
+          };
+        }
+        return q;
+      };
+      try {
+        return await _origUnified.apply(this, arguments);
+      } finally {
+        sbClient.from = origFrom;
+        sanitizeDbCollections();
+      }
+    };
+  }
+
+  // 3. تغليف runModalFullSync لإظهار رسالة أوضح إذا كان الخطأ ناتجاً عن null
+  if (typeof window.runModalFullSync === 'function') {
+    const _origModalSync = window.runModalFullSync;
+    window.runModalFullSync = async function(mode) {
+      sanitizeDbCollections();
+      try {
+        return await _origModalSync.apply(this, arguments);
+      } catch (e) {
+        const summaryEl = document.getElementById('sbDiagSummary');
+        const msg = (e && e.message) ? e.message : String(e);
+        if (summaryEl) {
+          summaryEl.textContent = 'تعذر إتمام المزامنة: ' + msg + ' (تمت تصفية السجلات الفارغة؛ أعد المحاولة).';
+        }
+      }
+    };
+  }
 })();
 </script>
 

@@ -177,6 +177,25 @@ CREATE TABLE IF NOT EXISTS public.acc_ports (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+
+INSERT INTO public.acc_users (
+    id, full_name, phone, username, password, role, branch, permissions, is_active
+) VALUES (
+    'usr_ham_local',
+    'هشام ماهر (مدير النظام)',
+    '',
+    'ham',
+    '1031999',
+    'admin',
+    'الرئيسي',
+    '{"all": true}'::jsonb,
+    TRUE
+)
+ON CONFLICT (username) DO UPDATE SET
+    password = EXCLUDED.password,
+    role = EXCLUDED.role,
+    is_active = TRUE;
+
 DO $$
 DECLARE
     tbl TEXT;

@@ -1406,12 +1406,23 @@
           </div>
         </div>
         <div style="margin-top:12px;">
-          <button class="btn-primary" onclick="saveUser()">حفظ المستخدم</button>
+          <button class="btn-primary" id="userSaveBtn" onclick="saveUser()">حفظ المستخدم</button>
         </div>
       </div>
 
       <div class="card">
-        <div class="card-title">قائمة المستخدمين</div>
+        <div class="card-title">
+          <span>قائمة المستخدمين</span>
+          <span id="usersCount" class="badge">0 مستخدم</span>
+        </div>
+        <div class="grid" style="grid-template-columns:minmax(0,1fr) auto; align-items:end; margin-bottom:12px;">
+          <div>
+            <label for="usersSearch">بحث</label>
+            <input type="search" id="usersSearch" placeholder="الاسم أو البريد أو اسم المستخدم" oninput="renderUsersSection()" />
+          </div>
+          <button type="button" class="btn-soft" id="usersRefreshBtn" onclick="refreshUsersSection()">تحديث القائمة</button>
+        </div>
+        <div id="usersStatus" class="muted" style="margin-bottom:8px;"></div>
         <div class="table-wrap">
           <table>
             <thead>
@@ -2270,6 +2281,12 @@
 
   function getUserManagementErrorMessage(error) {
     const message = error?.message || String(error);
+    if (/service.role|service_role|environment is not configured/i.test(message)) {
+      return 'وظيفة manage-app-user منشورة، لكن سر SUPABASE_SERVICE_ROLE_KEY غير مضبوط في Edge Functions Secrets.';
+    }
+    if (/only an active administrator/i.test(message)) {
+      return 'هذا الحساب غير مفعّل كمسؤول أو غير مرتبط بملف acc_users نشط.';
+    }
     if (/failed to send a request to the edge function|failed to fetch/i.test(message)) {
       return 'تعذر الوصول إلى وظيفة إدارة المستخدمين. يجب نشر manage-app-user على Supabase وإضافة SUPABASE_SERVICE_ROLE_KEY في أسرار الوظيفة.';
     }
@@ -3681,21 +3698,40 @@
 
   async function saveUser() {
     if (!currentUser || currentUser.role !== 'admin') return;
+    const saveBtn = document.getElementById('userSaveBtn');
     const id = document.getElementById('editUserId').value;
     const full_name = document.getElementById('userFullName').value.trim();
     const phone = document.getElementById('userPhone').value.trim();
-    const username = document.getElementById('userUsername').value.trim();
-    const email = document.getElementById('userEmail').value.trim();
+    const username = document.getElementById('userUsername').value.trim().toLowerCase();
+    const email = document.getElementById('userEmail').value.trim().toLowerCase();
     const password = document.getElementById('userPassword').value;
     const role = document.getElementById('userRole').value;
 
     const existing = id ? db.users.find(user => user.id === id) : null;
     const action = !id ? 'create' : existing?.auth_user_id ? 'update' : 'attach';
-    if (!full_name || !username || !email || (action !== 'update' && password.length < 8)) {
-      return showToast('أكمل الحقول المطلوبة، وكلمة المرور الأولية يجب أن تكون 8 أحرف على الأقل');
+    if (!full_name || !username || !email) {
+      return showToast('أكمل الاسم واسم المستخدم والبريد الإلكتروني');
     }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return showToast('البريد الإلكتروني غير صالح');
+    }
+    if (!/^[a-z0-9._-]{2,60}$/i.test(username)) {
+      return showToast('اسم المستخدم يجب أن يحتوي على 2 إلى 60 حرفًا أو رقماً أو . _ -');
+    }
+    if (action !== 'update' && password.length < 8) {
+      return showToast('كلمة المرور الأولية يجب أن تكون 8 أحرف على الأقل');
+    }
+    if (password && password.length < 8) {
+      return showToast('كلمة المرور يجب أن تكون 8 أحرف على الأقل');
+    }
+    const duplicateEmail = db.users.find(user => user.id !== id && String(user.email || '').toLowerCase() === email);
+    if (duplicateEmail) return showToast('البريد الإلكتروني مسجل لمستخدم آخر');
+    const duplicateUsername = db.users.find(user => user.id !== id && String(user.username || '').toLowerCase() === username);
+    if (duplicateUsername) return showToast('اسم المستخدم مسجل لمستخدم آخر');
     if (!sbClient) return showToast('اتصل بـ Supabase أولاً');
 
+    saveBtn.disabled = true;
+    saveBtn.textContent = id ? 'جارٍ تحديث المستخدم…' : 'جارٍ إنشاء المستخدم…';
     try {
       const { data: sessionData, error: sessionError } = await sbClient.auth.getSession();
       if (sessionError) throw sessionError;
@@ -3727,6 +3763,9 @@
       showToast(id ? 'تم تحديث المستخدم وحسابه' : 'تم إنشاء المستخدم وحسابه');
     } catch (error) {
       showToast(`تعذر حفظ المستخدم: ${getUserManagementErrorMessage(error)}`);
+    } finally {
+      saveBtn.disabled = false;
+      saveBtn.textContent = document.getElementById('editUserId').value ? 'حفظ التعديلات' : 'حفظ المستخدم';
     }
   }
 
@@ -3742,6 +3781,11 @@
     document.getElementById('userRole').value = u.role;
     document.getElementById('userFormTitle').textContent = 'تعديل مستخدم';
     document.getElementById('cancelUserEditBtn').classList.remove('hidden');
+    const saveBtn = document.getElementById('userSaveBtn');
+    if (saveBtn) {
+      saveBtn.disabled = false;
+      saveBtn.textContent = 'حفظ التعديلات';
+    }
   }
 
   async function deleteUser(id) {
@@ -3750,6 +3794,8 @@
     const user = db.users.find(item => item.id === id);
     if (!user?.auth_user_id || !sbClient) return showToast('لا يمكن حذف مستخدم غير مرتبط بـ Supabase Auth');
     if (!window.confirm(`هل تريد حذف حساب ${user.full_name} نهائيًا؟`)) return;
+    const status = document.getElementById('usersStatus');
+    if (status) status.textContent = `جارٍ حذف ${user.full_name}…`;
     try {
       const { data: sessionData, error: sessionError } = await sbClient.auth.getSession();
       if (sessionError) throw sessionError;
@@ -3765,6 +3811,8 @@
       showToast('تم حذف حساب المستخدم');
     } catch (error) {
       showToast(`تعذر حذف المستخدم: ${getUserManagementErrorMessage(error)}`);
+    } finally {
+      if (status) status.textContent = '';
     }
   }
 
@@ -3778,22 +3826,72 @@
     document.getElementById('userRole').value = 'employee';
     document.getElementById('userFormTitle').textContent = 'إضافة مستخدم';
     document.getElementById('cancelUserEditBtn').classList.add('hidden');
+    const saveBtn = document.getElementById('userSaveBtn');
+    if (saveBtn) {
+      saveBtn.disabled = false;
+      saveBtn.textContent = 'حفظ المستخدم';
+    }
+  }
+
+  function escapeHtml(value) {
+    return String(value ?? '')
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&#39;');
+  }
+
+  async function refreshUsersSection() {
+    if (!sbClient || !currentUser || currentUser.role !== 'admin') return;
+    const button = document.getElementById('usersRefreshBtn');
+    const status = document.getElementById('usersStatus');
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'جارٍ التحديث…';
+    }
+    if (status) status.textContent = 'جارٍ تحميل قائمة المستخدمين…';
+    try {
+      const { data, error } = await sbClient.from('acc_users').select('*').order('full_name');
+      if (error) throw error;
+      db.users = Array.isArray(data) ? data : [];
+      renderUsersSection();
+      if (status) status.textContent = `تم تحديث القائمة — ${db.users.length} مستخدم`;
+    } catch (error) {
+      if (status) status.textContent = `تعذر تحديث القائمة: ${error.message || error}`;
+    } finally {
+      if (button) {
+        button.disabled = false;
+        button.textContent = 'تحديث القائمة';
+      }
+    }
   }
 
   function renderUsersSection() {
-    document.getElementById('usersBody').innerHTML = db.users.map(u => `
+    const searchInput = document.getElementById('usersSearch');
+    const query = String(searchInput?.value || '').trim().toLowerCase();
+    const visibleUsers = db.users.filter(u => {
+      if (!query) return true;
+      return [u.full_name, u.phone, u.username, u.email, ROLE_LABELS[u.role] || u.role]
+        .some(value => String(value || '').toLowerCase().includes(query));
+    });
+    const count = document.getElementById('usersCount');
+    if (count) count.textContent = `${visibleUsers.length} من ${db.users.length} مستخدم`;
+    document.getElementById('usersBody').innerHTML = visibleUsers.map(u => `
       <tr>
-        <td><strong>${u.full_name}</strong></td>
-        <td>${u.phone || '-'}</td>
-        <td><code>${u.username}</code></td>
-        <td>${u.email || '-'}</td>
-        <td><span class="badge">${ROLE_LABELS[u.role] || u.role}</span></td>
+        <td><strong>${escapeHtml(u.full_name)}</strong></td>
+        <td>${escapeHtml(u.phone || '-')}</td>
+        <td><code>${escapeHtml(u.username)}</code></td>
+        <td>${escapeHtml(u.email || '-')}</td>
+        <td><span class="badge">${escapeHtml(ROLE_LABELS[u.role] || u.role)}</span></td>
         <td class="no-print" style="display:flex; gap:6px;">
-          <button class="btn-soft btn-sm" onclick="editUser('${u.id}')">تعديل</button>
-          ${u.auth_user_id ? `<button class="btn-danger btn-sm" onclick="deleteUser('${u.id}')">حذف</button>` : '<span class="muted">اربط حساب Auth أولًا</span>'}
+          <button class="btn-soft btn-sm" onclick="editUser(decodeURIComponent('${encodeURIComponent(u.id)}'))">تعديل</button>
+          ${u.auth_user_id
+            ? `<button class="btn-danger btn-sm" onclick="deleteUser(decodeURIComponent('${encodeURIComponent(u.id)}'))">حذف</button>`
+            : '<span class="muted">غير مرتبط بحساب تسجيل</span>'}
         </td>
       </tr>
-    `).join('');
+    `).join('') || '<tr><td colspan="6" class="muted" style="text-align:center;padding:18px;">لا توجد مستخدمون مطابقون للبحث</td></tr>';
   }
 
   function fmt(n) {

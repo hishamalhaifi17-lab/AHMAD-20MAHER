@@ -7,6 +7,7 @@ const corsHeaders = {
 };
 
 const roles = new Set(["admin", "gm", "accountant", "employee"]);
+const authEmailDomain = "accounts.ahmadmaher.invalid";
 
 class HttpError extends Error {
   readonly status: number;
@@ -129,13 +130,14 @@ Deno.serve(async (request) => {
     const profile = asRecord(body.profile);
     const fullName = String(profile.full_name || "").trim();
     const phone = String(profile.phone || "").trim();
-    const username = String(profile.username || "").trim();
-    const email = String(profile.email || "").trim().toLowerCase();
+    const username = String(profile.username || "").trim().toLowerCase();
+    const email = `${username}@${authEmailDomain}`;
     const role = String(profile.role || "");
     const password = typeof body.password === "string" ? body.password : "";
 
-    if (!fullName || fullName.length > 120 || !username || username.length > 60 ||
-        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !roles.has(role)) {
+    if (!fullName || fullName.length > 120 || username.length < 2 || username.length > 60 ||
+        !/^[a-z0-9]+(?:[._-][a-z0-9]+)*$/.test(username) ||
+        !roles.has(role)) {
       return response({ error: "Invalid account details" }, 400);
     }
     if (password && password.length < 8) {

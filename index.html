@@ -976,8 +976,8 @@
     <div id="loginErrorBox" class="error-banner hidden" style="margin-bottom:12px;"></div>
     <div style="display:flex; flex-direction:column; gap:12px;">
       <div>
-        <label>البريد الإلكتروني</label>
-        <input type="email" id="loginEmail" placeholder="name@example.com" autocomplete="username" />
+        <label>اسم المستخدم أو البريد الإلكتروني</label>
+        <input type="text" id="loginIdentifier" placeholder="اسم المستخدم (أو البريد القديم)" autocomplete="username" />
       </div>
       <div>
         <label>كلمة المرور (Password)</label>
@@ -1384,15 +1384,11 @@
             <input type="text" id="userPhone" placeholder="رقم التلفون" />
           </div>
           <div>
-            <label>User Name</label>
+            <label>اسم المستخدم</label>
             <input type="text" id="userUsername" placeholder="username" />
           </div>
           <div>
-            <label>البريد الإلكتروني</label>
-            <input type="email" id="userEmail" placeholder="name@example.com" autocomplete="off" />
-          </div>
-          <div>
-            <label>كلمة مرور أولية (اتركها فارغة عند التعديل)</label>
+            <label>كلمة مرور أولية / جديدة</label>
             <input type="password" id="userPassword" placeholder="8 أحرف على الأقل" autocomplete="new-password" />
           </div>
           <div>
@@ -1404,6 +1400,7 @@
               <option value="employee">موظف</option>
             </select>
           </div>
+          <div class="muted" style="align-self:end;">مطلوبة عند الإضافة، واتركها فارغة عند التعديل دون تغييرها.</div>
         </div>
         <div style="margin-top:12px;">
           <button class="btn-primary" id="userSaveBtn" onclick="saveUser()">حفظ المستخدم</button>
@@ -1418,7 +1415,7 @@
         <div class="grid" style="grid-template-columns:minmax(0,1fr) auto; align-items:end; margin-bottom:12px;">
           <div>
             <label for="usersSearch">بحث</label>
-            <input type="search" id="usersSearch" placeholder="الاسم أو البريد أو اسم المستخدم" oninput="renderUsersSection()" />
+            <input type="search" id="usersSearch" placeholder="الاسم أو اسم المستخدم" oninput="renderUsersSection()" />
           </div>
           <button type="button" class="btn-soft" id="usersRefreshBtn" onclick="refreshUsersSection()">تحديث القائمة</button>
         </div>
@@ -1429,8 +1426,7 @@
               <tr>
                 <th>الاسم</th>
                 <th>رقم التلفون</th>
-                <th>User Name</th>
-                <th>البريد الإلكتروني</th>
+                <th>اسم المستخدم</th>
                 <th>الوظيفة</th>
                 <th class="no-print">إجراءات</th>
               </tr>
@@ -2165,6 +2161,7 @@
     url: 'https://xxtdmysfgcprqsyvkjnc.supabase.co',
     key: 'sb_publishable_IrIH0qFo1ZrX3pAzzOHEXQ_qJjXhRlJ'
   });
+  const USER_AUTH_EMAIL_DOMAIN = 'accounts.ahmadmaher.invalid';
 
   let sbClient = null;
   let activeSupabaseConfig = null;
@@ -2315,7 +2312,7 @@
     renderUserBar();
     buildNavigationByRole();
     renderAll();
-    setConnectionStatus(`متصل بـ Supabase — ${profile.email || authUser.email}`);
+    setConnectionStatus(`متصل بـ Supabase — ${profile.username}`);
   }
 
   async function initializeSupabaseConnection() {
@@ -2384,13 +2381,16 @@
 
   async function handleLogin() {
     clearLoginError();
-    const email = document.getElementById('loginEmail').value.trim();
+    const identifier = document.getElementById('loginIdentifier').value.trim().toLowerCase();
     const p = document.getElementById('loginPassword').value;
 
-    if (!email || !p) {
-      showLoginError('يرجى إدخال البريد الإلكتروني وكلمة المرور');
+    if (!identifier || !p) {
+      showLoginError('يرجى إدخال اسم المستخدم وكلمة المرور');
       return;
     }
+    const email = identifier.includes('@')
+      ? identifier
+      : `${identifier}@${USER_AUTH_EMAIL_DOMAIN}`;
     if (!sbClient || activeSupabaseConfig?.url !== DEFAULT_SUPABASE_CONFIG.url ||
         activeSupabaseConfig?.key !== DEFAULT_SUPABASE_CONFIG.key) {
       try {
@@ -3703,20 +3703,16 @@
     const full_name = document.getElementById('userFullName').value.trim();
     const phone = document.getElementById('userPhone').value.trim();
     const username = document.getElementById('userUsername').value.trim().toLowerCase();
-    const email = document.getElementById('userEmail').value.trim().toLowerCase();
     const password = document.getElementById('userPassword').value;
     const role = document.getElementById('userRole').value;
 
     const existing = id ? db.users.find(user => user.id === id) : null;
     const action = !id ? 'create' : existing?.auth_user_id ? 'update' : 'attach';
-    if (!full_name || !username || !email) {
-      return showToast('أكمل الاسم واسم المستخدم والبريد الإلكتروني');
+    if (!full_name || !username) {
+      return showToast('أكمل الاسم واسم المستخدم');
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      return showToast('البريد الإلكتروني غير صالح');
-    }
-    if (!/^[a-z0-9._-]{2,60}$/i.test(username)) {
-      return showToast('اسم المستخدم يجب أن يحتوي على 2 إلى 60 حرفًا أو رقماً أو . _ -');
+    if (username.length < 2 || username.length > 60 || !/^[a-z0-9]+(?:[._-][a-z0-9]+)*$/.test(username)) {
+      return showToast('اسم المستخدم من 2 إلى 60 حرفًا أو رقماً، ويمكن فصلها بنقطة أو _ أو -');
     }
     if (action !== 'update' && password.length < 8) {
       return showToast('كلمة المرور الأولية يجب أن تكون 8 أحرف على الأقل');
@@ -3724,8 +3720,6 @@
     if (password && password.length < 8) {
       return showToast('كلمة المرور يجب أن تكون 8 أحرف على الأقل');
     }
-    const duplicateEmail = db.users.find(user => user.id !== id && String(user.email || '').toLowerCase() === email);
-    if (duplicateEmail) return showToast('البريد الإلكتروني مسجل لمستخدم آخر');
     const duplicateUsername = db.users.find(user => user.id !== id && String(user.username || '').toLowerCase() === username);
     if (duplicateUsername) return showToast('اسم المستخدم مسجل لمستخدم آخر');
     if (!sbClient) return showToast('اتصل بـ Supabase أولاً');
@@ -3741,7 +3735,13 @@
           action,
           userId: existing?.auth_user_id || null,
           profileId: action === 'attach' ? id : null,
-          profile: { full_name, phone, username, email, role },
+          profile: {
+            full_name,
+            phone,
+            username,
+            email: `${username}@${USER_AUTH_EMAIL_DOMAIN}`,
+            role
+          },
           password: password || undefined
         },
         headers: { Authorization: `Bearer ${sessionData.session.access_token}` }
@@ -3776,7 +3776,6 @@
     document.getElementById('userFullName').value = u.full_name;
     document.getElementById('userPhone').value = u.phone || '';
     document.getElementById('userUsername').value = u.username;
-    document.getElementById('userEmail').value = u.email || '';
     document.getElementById('userPassword').value = '';
     document.getElementById('userRole').value = u.role;
     document.getElementById('userFormTitle').textContent = 'تعديل مستخدم';
@@ -3821,7 +3820,6 @@
     document.getElementById('userFullName').value = '';
     document.getElementById('userPhone').value = '';
     document.getElementById('userUsername').value = '';
-    document.getElementById('userEmail').value = '';
     document.getElementById('userPassword').value = '';
     document.getElementById('userRole').value = 'employee';
     document.getElementById('userFormTitle').textContent = 'إضافة مستخدم';
@@ -3872,7 +3870,7 @@
     const query = String(searchInput?.value || '').trim().toLowerCase();
     const visibleUsers = db.users.filter(u => {
       if (!query) return true;
-      return [u.full_name, u.phone, u.username, u.email, ROLE_LABELS[u.role] || u.role]
+      return [u.full_name, u.phone, u.username, ROLE_LABELS[u.role] || u.role]
         .some(value => String(value || '').toLowerCase().includes(query));
     });
     const count = document.getElementById('usersCount');
@@ -3882,7 +3880,6 @@
         <td><strong>${escapeHtml(u.full_name)}</strong></td>
         <td>${escapeHtml(u.phone || '-')}</td>
         <td><code>${escapeHtml(u.username)}</code></td>
-        <td>${escapeHtml(u.email || '-')}</td>
         <td><span class="badge">${escapeHtml(ROLE_LABELS[u.role] || u.role)}</span></td>
         <td class="no-print" style="display:flex; gap:6px;">
           <button class="btn-soft btn-sm" onclick="editUser(decodeURIComponent('${encodeURIComponent(u.id)}'))">تعديل</button>
@@ -3891,7 +3888,7 @@
             : '<span class="muted">غير مرتبط بحساب تسجيل</span>'}
         </td>
       </tr>
-    `).join('') || '<tr><td colspan="6" class="muted" style="text-align:center;padding:18px;">لا توجد مستخدمون مطابقون للبحث</td></tr>';
+    `).join('') || '<tr><td colspan="5" class="muted" style="text-align:center;padding:18px;">لا توجد مستخدمون مطابقون للبحث</td></tr>';
   }
 
   function fmt(n) {
@@ -3921,7 +3918,7 @@
   }
 
   document.addEventListener('DOMContentLoaded', () => {
-    ['loginEmail', 'loginPassword'].forEach(id => {
+    ['loginIdentifier', 'loginPassword'].forEach(id => {
       const inp = document.getElementById(id);
       if (inp) {
         inp.addEventListener('keydown', e => {

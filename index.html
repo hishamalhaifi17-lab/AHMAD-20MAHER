@@ -2276,8 +2276,22 @@
     if (!response.ok) throw new Error(`تعذر الوصول إلى خدمة Supabase (HTTP ${response.status}).`);
   }
 
-  function getUserManagementErrorMessage(error) {
-    const message = error?.message || String(error);
+  async function getUserManagementErrorMessage(error) {
+    let message = error?.message || String(error);
+    if (error?.context && typeof error.context.clone === 'function') {
+      try {
+        const payload = await error.context.clone().json();
+        if (payload?.error) message = payload.error;
+      } catch {
+        // Keep the SDK error when the response body is not JSON.
+      }
+    }
+    if (/username or account email is already in use|username is already in use/i.test(message)) {
+      return 'اسم المستخدم مستخدم بالفعل؛ اختر اسمًا آخر.';
+    }
+    if (/invalid account details/i.test(message)) {
+      return 'تحقق من الاسم واسم المستخدم والدور ورقم الهاتف.';
+    }
     if (/service.role|service_role|environment is not configured/i.test(message)) {
       return 'وظيفة manage-app-user منشورة، لكن سر SUPABASE_SERVICE_ROLE_KEY غير مضبوط في Edge Functions Secrets.';
     }
@@ -2286,6 +2300,9 @@
     }
     if (/failed to send a request to the edge function|failed to fetch/i.test(message)) {
       return 'تعذر الوصول إلى وظيفة إدارة المستخدمين. يجب نشر manage-app-user على Supabase وإضافة SUPABASE_SERVICE_ROLE_KEY في أسرار الوظيفة.';
+    }
+    if (/profile rollback|Auth update failed and profile rollback/i.test(message)) {
+      return `${message} يرجى تحديث قائمة المستخدمين والتحقق من حساب Auth قبل إعادة المحاولة.`;
     }
     return message;
   }
@@ -3707,6 +3724,7 @@
     const role = document.getElementById('userRole').value;
 
     const existing = id ? db.users.find(user => user.id === id) : null;
+    if (id && !existing) return showToast('المستخدم غير موجود في القائمة؛ حدّث القائمة ثم أعد المحاولة.');
     const action = !id ? 'create' : existing?.auth_user_id ? 'update' : 'attach';
     if (!full_name || !username) {
       return showToast('أكمل الاسم واسم المستخدم');
@@ -3762,7 +3780,7 @@
       buildNavigationByRole();
       showToast(id ? 'تم تحديث المستخدم وحسابه' : 'تم إنشاء المستخدم وحسابه');
     } catch (error) {
-      showToast(`تعذر حفظ المستخدم: ${getUserManagementErrorMessage(error)}`);
+      showToast(`تعذر حفظ المستخدم: ${await getUserManagementErrorMessage(error)}`);
     } finally {
       saveBtn.disabled = false;
       saveBtn.textContent = document.getElementById('editUserId').value ? 'حفظ التعديلات' : 'حفظ المستخدم';
@@ -3809,7 +3827,7 @@
       renderUsersSection();
       showToast('تم حذف حساب المستخدم');
     } catch (error) {
-      showToast(`تعذر حذف المستخدم: ${getUserManagementErrorMessage(error)}`);
+      showToast(`تعذر حذف المستخدم: ${await getUserManagementErrorMessage(error)}`);
     } finally {
       if (status) status.textContent = '';
     }

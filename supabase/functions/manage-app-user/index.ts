@@ -11,10 +11,12 @@ const authEmailDomain = "accounts.ahmadmaher.invalid";
 
 class HttpError extends Error {
   readonly status: number;
+  readonly code: string;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, code = "") {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -58,9 +60,32 @@ async function apiRequest(
     throw new HttpError(
       String(body.msg || body.message || body.error_description || body.error || `Supabase returned HTTP ${result.status}`),
       result.status,
+      String(body.code || ""),
     );
   }
   return { data, response: result };
+}
+
+function profileFields(profile: JsonRecord, email: string) {
+  return {
+    email,
+    full_name: String(profile.full_name || "").trim(),
+    phone: String(profile.phone || "").trim(),
+    username: String(profile.username || "").trim().toLowerCase(),
+    role: String(profile.role || ""),
+  };
+}
+
+function isValidProfile(profile: ReturnType<typeof profileFields>) {
+  return Boolean(
+    profile.full_name &&
+      profile.full_name.length <= 120 &&
+      profile.phone.length <= 40 &&
+      profile.username.length >= 2 &&
+      profile.username.length <= 60 &&
+      /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/.test(profile.username) &&
+      roles.has(profile.role),
+  );
 }
 
 Deno.serve(async (request) => {
@@ -101,7 +126,12 @@ Deno.serve(async (request) => {
       return response({ error: "Only an active administrator can manage accounts" }, 403);
     }
 
-    const body = asRecord(await request.json());
+    let body: JsonRecord;
+    try {
+      body = asRecord(await request.json());
+    } catch {
+      return response({ error: "Request body must be valid JSON" }, 400);
+    }
     const action = String(body.action || "");
 
     if (action === "delete") {
@@ -127,17 +157,13 @@ Deno.serve(async (request) => {
       return response({ ok: true });
     }
 
-    const profile = asRecord(body.profile);
-    const fullName = String(profile.full_name || "").trim();
-    const phone = String(profile.phone || "").trim();
-    const username = String(profile.username || "").trim().toLowerCase();
+    const profile = profileFields(asRecord(body.profile), "");
+    const { username, role } = profile;
     const email = `${username}@${authEmailDomain}`;
-    const role = String(profile.role || "");
+    profile.email = email;
     const password = typeof body.password === "string" ? body.password : "";
 
-    if (!fullName || fullName.length > 120 || username.length < 2 || username.length > 60 ||
-        !/^[a-z0-9]+(?:[._-][a-z0-9]+)*$/.test(username) ||
-        !roles.has(role)) {
+    if (!isValidProfile(profile)) {
       return response({ error: "Invalid account details" }, 400);
     }
     if (password && password.length < 8) {
@@ -146,20 +172,27 @@ Deno.serve(async (request) => {
 
     if (action === "create" || action === "attach") {
       if (password.length < 8) return response({ error: "Initial password is required (8+ characters)" }, 400);
-      const { data: createdData } = await adminRequest("/auth/v1/admin/users", {
-        method: "POST",
-        body: JSON.stringify({ email, password, email_confirm: true }),
-      });
+      let createdData: unknown;
+      try {
+        ({ data: createdData } = await adminRequest("/auth/v1/admin/users", {
+          method: "POST",
+          body: JSON.stringify({ email, password, email_confirm: true }),
+        }));
+      } catch (error) {
+        if (
+          error instanceof HttpError &&
+          (error.status === 409 || /already (?:exists|registered|been registered)|already in use/i.test(error.message))
+        ) {
+          return response({ error: "Username is already in use or the Auth account could not be created" }, 409);
+        }
+        throw error;
+      }
       const createdUserId = String(asRecord(createdData).id || "");
       if (!createdUserId) throw new Error("Supabase did not return the created account ID.");
 
       const profileFields = {
         auth_user_id: createdUserId,
-        email,
-        full_name: fullName,
-        phone,
-        username,
-        role,
+        ...profile,
         is_active: true,
       };
       const profilePath = action === "attach"
@@ -180,7 +213,12 @@ Deno.serve(async (request) => {
         if (!savedProfile) throw new Error("Could not save the user profile.");
         return response({ profile: asRecord(savedProfile) });
       } catch (error) {
-        await adminRequest(`/auth/v1/admin/users/${encodeURIComponent(createdUserId)}`, { method: "DELETE" });
+        try {
+          await adminRequest(`/auth/v1/admin/users/${encodeURIComponent(createdUserId)}`, { method: "DELETE" });
+        } catch (cleanupError) {
+          console.error("Could not remove Auth user after profile save failed:", cleanupError);
+          throw new Error("Profile save failed and the new Auth account could not be rolled back; check Supabase Auth users.");
+        }
         throw error;
       }
     }
@@ -189,7 +227,7 @@ Deno.serve(async (request) => {
       const userId = String(body.userId || "");
       if (!userId) return response({ error: "Target user is required" }, 400);
       const targetResult = await adminRequest(
-        `/rest/v1/acc_users?auth_user_id=eq.${encodeURIComponent(userId)}&select=role`,
+        `/rest/v1/acc_users?auth_user_id=eq.${encodeURIComponent(userId)}&select=id,role,email,full_name,phone,username`,
       );
       const targetRows = Array.isArray(targetResult.data) ? targetResult.data : [];
       const target = asRecord(targetRows[0]);
@@ -203,28 +241,54 @@ Deno.serve(async (request) => {
         }
       }
 
-      const authUpdates: JsonRecord = { email, email_confirm: true };
-      if (password) authUpdates.password = password;
-      await adminRequest(`/auth/v1/admin/users/${encodeURIComponent(userId)}`, {
-        method: "PUT",
-        body: JSON.stringify(authUpdates),
-      });
       const { data: savedRows } = await adminRequest(
-        `/rest/v1/acc_users?auth_user_id=eq.${encodeURIComponent(userId)}`,
+        `/rest/v1/acc_users?auth_user_id=eq.${encodeURIComponent(userId)}&select=*`,
         {
           method: "PATCH",
           headers: { Prefer: "return=representation" },
-          body: JSON.stringify({ email, full_name: fullName, phone, username, role }),
+          body: JSON.stringify(profile),
         },
       );
       const savedProfile = Array.isArray(savedRows) ? savedRows[0] : null;
       if (!savedProfile) throw new Error("Could not update the user profile.");
+
+      const authUpdates: JsonRecord = { email, email_confirm: true };
+      if (password) authUpdates.password = password;
+      try {
+        await adminRequest(`/auth/v1/admin/users/${encodeURIComponent(userId)}`, {
+          method: "PUT",
+          body: JSON.stringify(authUpdates),
+        });
+      } catch (error) {
+        try {
+          await adminRequest(
+            `/rest/v1/acc_users?auth_user_id=eq.${encodeURIComponent(userId)}`,
+            {
+              method: "PATCH",
+              body: JSON.stringify({
+                email: target.email,
+                full_name: target.full_name,
+                phone: target.phone,
+                username: target.username,
+                role: target.role,
+              }),
+            },
+          );
+        } catch (rollbackError) {
+          console.error("Could not restore user profile after Auth update failed:", rollbackError);
+          throw new Error("Auth update failed and profile rollback also failed; refresh the user profile and check Auth account.");
+        }
+        throw error;
+      }
       return response({ profile: asRecord(savedProfile) });
     }
 
     return response({ error: "Unsupported action" }, 400);
   } catch (error) {
     console.error("manage-app-user failed:", error);
+    if (error instanceof HttpError && error.code === "23505") {
+      return response({ error: "Username or account email is already in use" }, 409);
+    }
     const status = error instanceof HttpError ? error.status : 500;
     return response({ error: error instanceof Error ? error.message : "Account operation failed" }, status);
   }

@@ -21,6 +21,8 @@ ALTER TABLE public.acc_users
 ALTER TABLE public.acc_users DROP COLUMN IF EXISTS password;
 CREATE UNIQUE INDEX IF NOT EXISTS acc_users_auth_user_id_key
     ON public.acc_users (auth_user_id) WHERE auth_user_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS acc_users_username_ci_key
+    ON public.acc_users (LOWER(username));
 CREATE UNIQUE INDEX IF NOT EXISTS acc_users_email_key
     ON public.acc_users (lower(email)) WHERE email <> '';
 

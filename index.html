@@ -974,7 +974,7 @@
     </div>
     <div class="card-title" style="justify-content:center;">تسجيل الدخول إلى النظام</div>
     <div id="loginErrorBox" class="error-banner hidden" style="margin-bottom:12px;"></div>
-    <div style="display:flex; flex-direction:column; gap:12px;">
+    <form id="loginForm" style="display:flex; flex-direction:column; gap:12px;">
       <div>
         <label>اسم المستخدم أو البريد الإلكتروني</label>
         <input type="text" id="loginIdentifier" placeholder="اسم المستخدم (أو البريد القديم)" autocomplete="username" />
@@ -983,8 +983,8 @@
         <label>كلمة المرور (Password)</label>
         <input type="password" id="loginPassword" placeholder="••••••••" autocomplete="current-password" />
       </div>
-      <button class="btn-primary" id="loginBtn" onclick="handleLogin()">دخول</button>
-    </div>
+      <button type="submit" class="btn-primary" id="loginBtn">دخول</button>
+    </form>
     </section>
 
   <main id="appSection" class="hidden">
@@ -1400,6 +1400,13 @@
               <option value="employee">موظف</option>
             </select>
           </div>
+          <div>
+            <label>حالة الحساب</label>
+            <select id="userActive">
+              <option value="true">مفعّل</option>
+              <option value="false">موقف</option>
+            </select>
+          </div>
           <div class="muted" style="align-self:end;">مطلوبة عند الإضافة، واتركها فارغة عند التعديل دون تغييرها.</div>
         </div>
         <div style="margin-top:12px;">
@@ -1428,6 +1435,7 @@
                 <th>رقم التلفون</th>
                 <th>اسم المستخدم</th>
                 <th>الوظيفة</th>
+                <th>الحالة</th>
                 <th class="no-print">إجراءات</th>
               </tr>
             </thead>
@@ -2304,6 +2312,15 @@
     if (/profile rollback|Auth update failed and profile rollback/i.test(message)) {
       return `${message} يرجى تحديث قائمة المستخدمين والتحقق من حساب Auth قبل إعادة المحاولة.`;
     }
+    if (/username is already registered/i.test(message)) {
+      return 'اسم المستخدم مسجل لمستخدم آخر.';
+    }
+    if (/at least one active administrator/i.test(message)) {
+      return 'يجب أن يبقى مسؤول نظام واحد نشط على الأقل.';
+    }
+    if (/duplicate key|already registered/i.test(message)) {
+      return 'الاسم أو البريد مسجل مسبقًا لمستخدم آخر.';
+    }
     return message;
   }
 
@@ -2398,11 +2415,14 @@
 
   async function handleLogin() {
     clearLoginError();
+    const loginBtn = document.getElementById('loginBtn');
+    if (loginBtn?.disabled) return;
     const identifier = document.getElementById('loginIdentifier').value.trim().toLowerCase();
     const p = document.getElementById('loginPassword').value;
 
     if (!identifier || !p) {
       showLoginError('يرجى إدخال اسم المستخدم وكلمة المرور');
+      document.getElementById(!identifier ? 'loginIdentifier' : 'loginPassword').focus();
       return;
     }
     const email = identifier.includes('@')
@@ -2422,6 +2442,10 @@
         return;
       }
     }
+    if (loginBtn) {
+      loginBtn.disabled = true;
+      loginBtn.textContent = 'جارٍ تسجيل الدخول…';
+    }
     try {
       const { data, error } = await sbClient.auth.signInWithPassword({ email, password: p });
       if (error) throw error;
@@ -2429,7 +2453,21 @@
       showToast(`مرحباً ${currentUser.full_name}`);
     } catch (error) {
       await sbClient.auth.signOut();
-      showLoginError(error.message || 'تعذر تسجيل الدخول');
+      const message = String(error?.message || error);
+      if (/invalid login credentials|invalid credentials/i.test(message)) {
+        showLoginError('اسم المستخدم أو كلمة المرور غير صحيحة.');
+      } else if (/email not confirmed/i.test(message)) {
+        showLoginError('تعذر تسجيل الدخول لأن الحساب يحتاج إلى تفعيل.');
+      } else {
+        showLoginError(message || 'تعذر تسجيل الدخول');
+      }
+      document.getElementById('loginPassword').value = '';
+      document.getElementById('loginPassword').focus();
+    } finally {
+      if (loginBtn) {
+        loginBtn.disabled = false;
+        loginBtn.textContent = 'دخول';
+      }
     }
   }
 
@@ -2444,6 +2482,7 @@
     currentUser = null;
     activeCustodyId = null;
     clearLoginError();
+    document.getElementById('loginIdentifier').value = '';
     document.getElementById('loginPassword').value = '';
     document.getElementById('appSection').classList.add('hidden');
     document.getElementById('loginSection').classList.remove('hidden');
@@ -3722,6 +3761,7 @@
     const username = document.getElementById('userUsername').value.trim().toLowerCase();
     const password = document.getElementById('userPassword').value;
     const role = document.getElementById('userRole').value;
+    const is_active = document.getElementById('userActive').value === 'true';
 
     const existing = id ? db.users.find(user => user.id === id) : null;
     if (id && !existing) return showToast('المستخدم غير موجود في القائمة؛ حدّث القائمة ثم أعد المحاولة.');
@@ -3740,6 +3780,14 @@
     }
     const duplicateUsername = db.users.find(user => user.id !== id && String(user.username || '').toLowerCase() === username);
     if (duplicateUsername) return showToast('اسم المستخدم مسجل لمستخدم آخر');
+    if (existing?.role === 'admin' && existing.is_active !== false && (role !== 'admin' || !is_active)) {
+      const activeAdmins = db.users.filter(user =>
+        user.role === 'admin' && user.is_active !== false
+      );
+      if (activeAdmins.length <= 1) {
+        return showToast('يجب أن يبقى مسؤول نظام واحد نشط على الأقل');
+      }
+    }
     if (!sbClient) return showToast('اتصل بـ Supabase أولاً');
 
     saveBtn.disabled = true;
@@ -3758,7 +3806,8 @@
             phone,
             username,
             email: `${username}@${USER_AUTH_EMAIL_DOMAIN}`,
-            role
+            role,
+            is_active
           },
           password: password || undefined
         },
@@ -3796,6 +3845,7 @@
     document.getElementById('userUsername').value = u.username;
     document.getElementById('userPassword').value = '';
     document.getElementById('userRole').value = u.role;
+    document.getElementById('userActive').value = u.is_active === false ? 'false' : 'true';
     document.getElementById('userFormTitle').textContent = 'تعديل مستخدم';
     document.getElementById('cancelUserEditBtn').classList.remove('hidden');
     const saveBtn = document.getElementById('userSaveBtn');
@@ -3840,6 +3890,7 @@
     document.getElementById('userUsername').value = '';
     document.getElementById('userPassword').value = '';
     document.getElementById('userRole').value = 'employee';
+    document.getElementById('userActive').value = 'true';
     document.getElementById('userFormTitle').textContent = 'إضافة مستخدم';
     document.getElementById('cancelUserEditBtn').classList.add('hidden');
     const saveBtn = document.getElementById('userSaveBtn');
@@ -3888,7 +3939,7 @@
     const query = String(searchInput?.value || '').trim().toLowerCase();
     const visibleUsers = db.users.filter(u => {
       if (!query) return true;
-      return [u.full_name, u.phone, u.username, ROLE_LABELS[u.role] || u.role]
+      return [u.full_name, u.phone, u.username, ROLE_LABELS[u.role] || u.role, u.is_active === false ? 'موقف' : 'مفعّل']
         .some(value => String(value || '').toLowerCase().includes(query));
     });
     const count = document.getElementById('usersCount');
@@ -3899,6 +3950,7 @@
         <td>${escapeHtml(u.phone || '-')}</td>
         <td><code>${escapeHtml(u.username)}</code></td>
         <td><span class="badge">${escapeHtml(ROLE_LABELS[u.role] || u.role)}</span></td>
+        <td><span class="badge">${u.is_active === false ? 'موقف' : 'مفعّل'}</span></td>
         <td class="no-print" style="display:flex; gap:6px;">
           <button class="btn-soft btn-sm" onclick="editUser(decodeURIComponent('${encodeURIComponent(u.id)}'))">تعديل</button>
           ${u.auth_user_id
@@ -3906,7 +3958,7 @@
             : '<span class="muted">غير مرتبط بحساب تسجيل</span>'}
         </td>
       </tr>
-    `).join('') || '<tr><td colspan="5" class="muted" style="text-align:center;padding:18px;">لا توجد مستخدمون مطابقون للبحث</td></tr>';
+      `).join('') || '<tr><td colspan="6" class="muted" style="text-align:center;padding:18px;">لا توجد مستخدمون مطابقون للبحث</td></tr>';
   }
 
   function fmt(n) {
@@ -3936,14 +3988,13 @@
   }
 
   document.addEventListener('DOMContentLoaded', () => {
-    ['loginIdentifier', 'loginPassword'].forEach(id => {
-      const inp = document.getElementById(id);
-      if (inp) {
-        inp.addEventListener('keydown', e => {
-          if (e.key === 'Enter') handleLogin();
-        });
-      }
-    });
+    const loginForm = document.getElementById('loginForm');
+    if (loginForm) {
+      loginForm.addEventListener('submit', event => {
+        event.preventDefault();
+        handleLogin();
+      });
+    }
     initializeSupabaseConnection();
   });
 
@@ -4506,7 +4557,7 @@
     } catch (e) {}
   })();
 
-  const _origBuildNavExt = buildNavigationByRole;
+  let _origBuildNavExt = buildNavigationByRole;
   buildNavigationByRole = function() {
     _origBuildNavExt();
     const nav = document.getElementById('navTabs');
@@ -4521,7 +4572,7 @@
     }
     };
 
-  const _origRenderClientsExt = renderClientsSection;
+  let _origRenderClientsExt = renderClientsSection;
   renderClientsSection = function() {
     _origRenderClientsExt();
     const fromStr = document.getElementById('clientsFromDateExt')?.value || '';
@@ -4661,7 +4712,7 @@
     }).join('') || `<tr><td colspan="10" style="text-align:center;">لا توجد معلوميات نهائية ضمن الفترة</td></tr>`;
   };
 
-  const _origExportPdfExt = exportReportPdf;
+  let _origExportPdfExt = exportReportPdf;
   exportReportPdf = function(sectionType) {
     if (sectionType === 'ports') {
       ensureExtendedDbCollections();
@@ -5091,6 +5142,7 @@
     _origExportPdfExtV48_3(sectionType);
   };
 
+  let _origRenderAllExt = renderAll;
   const _origRenderAllExtV48_3 = _origRenderAllExt;
   _origRenderAllExt = function() {
     _origRenderAllExtV48_3();
@@ -5098,8 +5150,6 @@
     populateExchangerSelectsExt();
     renderExchangersSectionExt();
   };
-
-  const _origRenderAllExt = renderAll;
   renderAll = function() {
     ensureExtendedDbCollections();
     _origRenderAllExt();

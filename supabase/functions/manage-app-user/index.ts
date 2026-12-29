@@ -73,6 +73,7 @@ function profileFields(profile: JsonRecord, email: string) {
     phone: String(profile.phone || "").trim(),
     username: String(profile.username || "").trim().toLowerCase(),
     role: String(profile.role || ""),
+    is_active: profile.is_active !== false,
   };
 }
 
@@ -140,12 +141,12 @@ Deno.serve(async (request) => {
         return response({ error: "A different target user is required" }, 400);
       }
       const targetResult = await adminRequest(
-        `/rest/v1/acc_users?auth_user_id=eq.${encodeURIComponent(userId)}&select=role`,
+        `/rest/v1/acc_users?auth_user_id=eq.${encodeURIComponent(userId)}&select=id,role,is_active`,
       );
       const targetRows = Array.isArray(targetResult.data) ? targetResult.data : [];
       const target = asRecord(targetRows[0]);
       if (!target.role) return response({ error: "Target account was not found" }, 404);
-      if (target.role === "admin") {
+      if (target.role === "admin" && target.is_active === true) {
         const adminsResult = await adminRequest(
           "/rest/v1/acc_users?role=eq.admin&is_active=eq.true&select=id&limit=2",
         );
@@ -170,6 +171,21 @@ Deno.serve(async (request) => {
       return response({ error: "Password must contain at least 8 characters" }, 400);
     }
 
+    const duplicateResult = await adminRequest(
+      `/rest/v1/acc_users?username=eq.${encodeURIComponent(username)}&select=id,auth_user_id`,
+    );
+    const duplicateRows = Array.isArray(duplicateResult.data) ? duplicateResult.data : [];
+    const profileId = String(body.profileId || "");
+    const duplicate = duplicateRows.find((row) => {
+      const duplicateProfile = asRecord(row);
+      if (action === "attach") return String(duplicateProfile.id) !== profileId;
+      if (action === "update") {
+        return String(duplicateProfile.auth_user_id || "") !== String(body.userId || "");
+      }
+      return true;
+    });
+    if (duplicate) return response({ error: "Username is already registered" }, 409);
+
     if (action === "create" || action === "attach") {
       if (password.length < 8) return response({ error: "Initial password is required (8+ characters)" }, 400);
       let createdData: unknown;
@@ -193,7 +209,6 @@ Deno.serve(async (request) => {
       const profileFields = {
         auth_user_id: createdUserId,
         ...profile,
-        is_active: true,
       };
       const profilePath = action === "attach"
         ? `/rest/v1/acc_users?id=eq.${encodeURIComponent(String(body.profileId || ""))}&auth_user_id=is.null`
@@ -227,12 +242,12 @@ Deno.serve(async (request) => {
       const userId = String(body.userId || "");
       if (!userId) return response({ error: "Target user is required" }, 400);
       const targetResult = await adminRequest(
-        `/rest/v1/acc_users?auth_user_id=eq.${encodeURIComponent(userId)}&select=id,role,email,full_name,phone,username`,
+        `/rest/v1/acc_users?auth_user_id=eq.${encodeURIComponent(userId)}&select=id,role,is_active,email,full_name,phone,username`,
       );
       const targetRows = Array.isArray(targetResult.data) ? targetResult.data : [];
       const target = asRecord(targetRows[0]);
       if (!target.role) return response({ error: "Target account was not found" }, 404);
-      if (target.role === "admin" && role !== "admin") {
+      if (target.role === "admin" && target.is_active === true && (role !== "admin" || profile.is_active !== true)) {
         const adminsResult = await adminRequest(
           "/rest/v1/acc_users?role=eq.admin&is_active=eq.true&select=id&limit=2",
         );
@@ -271,6 +286,7 @@ Deno.serve(async (request) => {
                 phone: target.phone,
                 username: target.username,
                 role: target.role,
+                is_active: target.is_active,
               }),
             },
           );

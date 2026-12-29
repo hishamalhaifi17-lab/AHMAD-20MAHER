@@ -41,3 +41,7 @@
 ## تثبيت تطبيق Windows
 
 نزّل ملف التثبيت من **Actions → Build Windows desktop installer → أحدث تشغيل ناجح → Artifacts → Ahmad-Maher-Accounting-Windows-Installer** في GitHub، ثم فك ضغط الأداة ونفّذ ملف Setup. يتطلب التطبيق اتصالًا بالإنترنت للوصول إلى Supabase ومكتبات الواجهة الخارجية. بيانات التطبيق المحلية محفوظة في ملف تعريف مستخدم Windows.
+
+## تثبيت تطبيق Android
+
+يتطلب بناء ملف APK تشغيل **Actions → Build Android APK → Run workflow** في GitHub. بعد اكتمال التشغيل، نزّل `Ahmad-Maher-Accounting-Android-APK` من صفحة الإصدار `v1.0.0` أو من قسم Artifacts في التشغيل. ثبّت APK على الهاتف، واسمح بالتثبيت من هذا المصدر إذا طلب Android ذلك. يتطلب التطبيق اتصالًا بالإنترنت؛ وملف APK الحالي موقّع بمفتاح debug للبناء.

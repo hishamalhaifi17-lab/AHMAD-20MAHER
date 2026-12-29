@@ -7,9 +7,14 @@
   "main": "desktop/main.cjs",
   "scripts": {
     "start": "electron .",
-    "dist:win": "electron-builder --win nsis --x64"
+    "dist:win": "electron-builder --win nsis --x64",
+    "prepare:android": "node scripts/prepare-android.mjs",
+    "dist:android": "npm run prepare:android && cap sync android && cd android && ./gradlew assembleDebug"
   },
   "devDependencies": {
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/cli": "^9.2.1",
+    "@capacitor/core": "^9.2.1",
     "electron": "45.8.2",
     "electron-builder": "27.0.0-alpha.18"
   },

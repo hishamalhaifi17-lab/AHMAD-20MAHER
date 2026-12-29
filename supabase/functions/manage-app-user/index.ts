@@ -158,7 +158,11 @@ Deno.serve(async (request) => {
       return response({ ok: true });
     }
 
-    const profile = profileFields(asRecord(body.profile), "");
+    const rawProfile = asRecord(body.profile);
+    if (rawProfile.is_active !== undefined && typeof rawProfile.is_active !== "boolean") {
+      return response({ error: "Account status must be true or false" }, 400);
+    }
+    const profile = profileFields(rawProfile, "");
     const { username, role } = profile;
     const email = `${username}@${authEmailDomain}`;
     profile.email = email;

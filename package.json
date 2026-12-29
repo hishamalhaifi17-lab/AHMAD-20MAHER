@@ -1,0 +1,45 @@
+{
+  "name": "ahmad-maher-accounting-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Windows desktop application for Ahmad Maher accounting system",
+  "author": "Ahmad Maher",
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win nsis --x64"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "27.0.0-alpha.18"
+  },
+  "overrides": {
+    "tar": "8.2.3"
+  },
+  "build": {
+    "appId": "com.ahmadmaher.accounting",
+    "productName": "مكتب أحمد ماهر - النظام المحاسبي",
+    "directories": {
+      "output": "dist"
+    },
+    "fileOptions": {
+      "files": [
+        "desktop/main.cjs",
+        "index.html",
+        "package.json"
+      ]
+    },
+    "publish": null,
+    "asar": true,
+    "win": {
+      "target": "nsis",
+      "artifactName": "Ahmad-Maher-Accounting-Setup-${version}-win-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  }
+}

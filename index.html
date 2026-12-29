@@ -2175,6 +2175,7 @@
   let activeSupabaseConfig = null;
   let currentUser = null;
   let activeCustodyId = null;
+  let hasPendingLocalCloudRows = false;
 
   const ROLE_LABELS = {
     admin: 'مسؤول النظام',
@@ -2196,6 +2197,20 @@
   }
 
   let db = loadState();
+
+  function mergeRemoteWithLocalRows(remoteRows, localRows) {
+    const merged = new Map();
+    for (const row of Array.isArray(remoteRows) ? remoteRows : []) {
+      if (row && row.id != null) merged.set(String(row.id), row);
+    }
+    for (const row of Array.isArray(localRows) ? localRows : []) {
+      if (row && row.id != null && !merged.has(String(row.id))) {
+        merged.set(String(row.id), row);
+        hasPendingLocalCloudRows = true;
+      }
+    }
+    return [...merged.values()];
+  }
 
   function loadState() {
     try {
@@ -2226,13 +2241,20 @@
   }
 
   function saveState() {
+    let savedLocally = false;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+      savedLocally = true;
     } catch (e) {
       setConnectionStatus(`تعذر حفظ النسخة المحلية: ${e.message || e}`);
+      showToast('تعذر حفظ البيانات على هذا الجهاز؛ تحقق من مساحة التخزين.');
     }
     syncToSupabaseIfConnected().catch(error => {
-      setConnectionStatus(`تعذرت مزامنة البيانات: ${error.message || error}`);
+      const message = error.message || error;
+      setConnectionStatus(`تعذرت مزامنة البيانات: ${message}`);
+      showToast(savedLocally
+        ? `تعذر حفظ البيانات في Supabase؛ بقيت على هذا الجهاز. ${message}`
+        : `تعذر حفظ البيانات: ${message}`);
     });
   }
 
@@ -2338,15 +2360,24 @@
 
   async function openAuthenticatedApp(authUser) {
     const profile = await getAuthenticatedProfile(authUser);
+    let pendingSyncError = '';
     currentUser = profile;
     db.users = [profile];
     await pullFromSupabase();
+    if (hasPendingLocalCloudRows) {
+      try {
+        await syncToSupabaseIfConnected();
+        hasPendingLocalCloudRows = false;
+      } catch (error) {
+        pendingSyncError = `تعذر رفع السجلات المحفوظة محليًا إلى Supabase: ${error.message || error}`;
+      }
+    }
     document.getElementById('loginSection').classList.add('hidden');
     document.getElementById('appSection').classList.remove('hidden');
     renderUserBar();
     buildNavigationByRole();
     renderAll();
-    setConnectionStatus(`متصل بـ Supabase — ${profile.username}`);
+    setConnectionStatus(pendingSyncError || `متصل بـ Supabase — ${profile.username}`);
   }
 
   async function initializeSupabaseConnection() {
@@ -2379,12 +2410,12 @@
       const failed = [uRes, cRes, cuRes, ceRes, idRes, fdRes, ctRes].find(result => result.error);
       if (failed) throw failed.error;
       if (uRes.data) db.users = uRes.data;
-      if (cRes.data && cRes.data.length) db.clients = cRes.data;
-      if (cuRes.data && cuRes.data.length) db.custodies = cuRes.data;
-      if (ceRes.data) db.custodyExpenses = ceRes.data;
-      if (idRes.data) db.initialDeclarations = idRes.data;
-      if (fdRes.data) db.finalDeclarations = fdRes.data;
-      if (ctRes.data) db.clientTransactions = ctRes.data;
+      db.clients = mergeRemoteWithLocalRows(cRes.data, db.clients);
+      db.custodies = mergeRemoteWithLocalRows(cuRes.data, db.custodies);
+      db.custodyExpenses = mergeRemoteWithLocalRows(ceRes.data, db.custodyExpenses);
+      db.initialDeclarations = mergeRemoteWithLocalRows(idRes.data, db.initialDeclarations);
+      db.finalDeclarations = mergeRemoteWithLocalRows(fdRes.data, db.finalDeclarations);
+      db.clientTransactions = mergeRemoteWithLocalRows(ctRes.data, db.clientTransactions);
 
       localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
       if (currentUser) renderAll();
@@ -2407,6 +2438,19 @@
       ]);
       const failed = results.find(result => result.error);
       if (failed) throw failed.error;
+      if (Array.isArray(db.customsPorts) && db.customsPorts.length) {
+        const { error } = await sbClient.from('acc_ports').upsert(
+          db.customsPorts.map(port => ({
+            id: String(port.id),
+            port_code: String(port.code || ''),
+            port_name: String(port.name_ar || ''),
+            region: String(port.port_type || 'جمركي'),
+            is_active: true
+          })),
+          { onConflict: 'id' }
+        );
+        if (error) throw error;
+      }
     } catch (e) {
       setConnectionStatus(`فشل حفظ البيانات في Supabase: ${e.message || e}`);
       throw e;
@@ -5332,14 +5376,16 @@
           .order('port_name', { ascending: true });
 
         if (error) throw error;
-        if (Array.isArray(data) && data.length) {
-          db.customsPorts = data.map(row => ({
+        if (Array.isArray(data)) {
+          const remotePorts = data.map(row => ({
             id: row.id,
             code: row.port_code || '',
             name_ar: row.port_name,
             port_type: row.region || 'جمركي',
             notes: ''
           }));
+          db.customsPorts = mergeRemoteWithLocalRows(remotePorts, db.customsPorts);
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
           convertPortInputsToSelectsExt();
         }
       } catch (e) {
@@ -6363,17 +6409,19 @@
         ]);
         const failed = [exRes, txRes].find(result => result.error);
         if (failed) throw failed.error;
-        if (Array.isArray(exRes.data) && exRes.data.length) {
-          db.exchangers = exRes.data.map(e => {
+        if (Array.isArray(exRes.data)) {
+          const remoteExchangers = exRes.data.map(e => {
             const nm = String(e.name || e.exchanger_name || '').trim();
             return { ...e, name: nm, exchanger_name: nm };
           });
+          db.exchangers = mergeRemoteWithLocalRows(remoteExchangers, db.exchangers);
         }
         if (Array.isArray(txRes.data)) {
-          db.exchangerTransactions = txRes.data.map(t => ({
+          const remoteTransactions = txRes.data.map(t => ({
             ...t,
             tx_date: t.tx_date || (t.created_at ? String(t.created_at).slice(0, 10) : new Date().toISOString().slice(0, 10))
           }));
+          db.exchangerTransactions = mergeRemoteWithLocalRows(remoteTransactions, db.exchangerTransactions);
         }
         if (typeof STORAGE_KEY !== 'undefined') {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
@@ -7721,15 +7769,9 @@
       ]);
       const failed = [coaRes, jvRes, fpRes].find(result => result.error);
       if (failed) throw failed.error;
-      if (Array.isArray(coaRes.data) && coaRes.data.length) {
-        db.chartOfAccounts = coaRes.data;
-      }
-      if (Array.isArray(jvRes.data) && jvRes.data.length) {
-        db.journalEntries = jvRes.data;
-      }
-      if (Array.isArray(fpRes.data) && fpRes.data.length) {
-        db.fiscalPeriods = fpRes.data;
-      }
+      db.chartOfAccounts = mergeRemoteWithLocalRows(coaRes.data, db.chartOfAccounts);
+      db.journalEntries = mergeRemoteWithLocalRows(jvRes.data, db.journalEntries);
+      db.fiscalPeriods = mergeRemoteWithLocalRows(fpRes.data, db.fiscalPeriods);
 
       const upserts = [];
       if (Array.isArray(db.chartOfAccounts) && db.chartOfAccounts.length) {
@@ -9913,30 +9955,32 @@
         if (failed) throw failed.error;
 
         if (Array.isArray(uRes.data) && uRes.data.length) db.users = uRes.data;
-        if (Array.isArray(cRes.data) && cRes.data.length) db.clients = cRes.data;
-        if (Array.isArray(cuRes.data) && cuRes.data.length) db.custodies = cuRes.data;
-        if (Array.isArray(ceRes.data)) db.custodyExpenses = ceRes.data;
-        if (Array.isArray(idRes.data)) db.initialDeclarations = idRes.data;
-        if (Array.isArray(fdRes.data)) db.finalDeclarations = fdRes.data;
-        if (Array.isArray(ctRes.data)) db.clientTransactions = ctRes.data;
-        if (Array.isArray(exRes.data) && exRes.data.length) {
-          db.exchangers = exRes.data.map(e => {
+        db.clients = mergeRemoteWithLocalRows(cRes.data, db.clients);
+        db.custodies = mergeRemoteWithLocalRows(cuRes.data, db.custodies);
+        db.custodyExpenses = mergeRemoteWithLocalRows(ceRes.data, db.custodyExpenses);
+        db.initialDeclarations = mergeRemoteWithLocalRows(idRes.data, db.initialDeclarations);
+        db.finalDeclarations = mergeRemoteWithLocalRows(fdRes.data, db.finalDeclarations);
+        db.clientTransactions = mergeRemoteWithLocalRows(ctRes.data, db.clientTransactions);
+        if (Array.isArray(exRes.data)) {
+          const remoteExchangers = exRes.data.map(e => {
             const nm = String(e.name || e.exchanger_name || '').trim();
             return { ...e, name: nm, exchanger_name: nm };
           });
+          db.exchangers = mergeRemoteWithLocalRows(remoteExchangers, db.exchangers);
         }
-        if (Array.isArray(extxRes.data)) db.exchangerTransactions = extxRes.data;
-        if (Array.isArray(coaRes.data) && coaRes.data.length) db.chartOfAccounts = coaRes.data;
-        if (Array.isArray(jvRes.data)) db.journalEntries = jvRes.data;
-        if (Array.isArray(fpRes.data)) db.fiscalPeriods = fpRes.data;
-        if (Array.isArray(prtRes.data) && prtRes.data.length) {
-          db.customsPorts = prtRes.data.map(row => ({
+        db.exchangerTransactions = mergeRemoteWithLocalRows(extxRes.data, db.exchangerTransactions);
+        db.chartOfAccounts = mergeRemoteWithLocalRows(coaRes.data, db.chartOfAccounts);
+        db.journalEntries = mergeRemoteWithLocalRows(jvRes.data, db.journalEntries);
+        db.fiscalPeriods = mergeRemoteWithLocalRows(fpRes.data, db.fiscalPeriods);
+        if (Array.isArray(prtRes.data)) {
+          const remotePorts = prtRes.data.map(row => ({
             id: row.id,
             code: row.port_code || '',
             name_ar: row.port_name,
             port_type: row.region || 'جمركي',
             notes: ''
           }));
+          db.customsPorts = mergeRemoteWithLocalRows(remotePorts, db.customsPorts);
         }
         if (typeof STORAGE_KEY !== 'undefined') {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
@@ -9988,6 +10032,7 @@
           const failed = results.find(result => result.error);
           if (failed) throw failed.error;
         }
+        hasPendingLocalCloudRows = false;
       }
       setConnectionStatus('اكتملت مزامنة Supabase بنجاح');
     } catch (err) {

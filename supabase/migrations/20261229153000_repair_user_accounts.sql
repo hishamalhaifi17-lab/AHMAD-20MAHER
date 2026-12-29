@@ -33,7 +33,8 @@ SET username = COALESCE(
     NULLIF(LOWER(BTRIM(username)), ''),
     'user_' || SUBSTRING(MD5(id) FROM 1 FOR 12)
 ),
-    email = COALESCE(LOWER(BTRIM(email)), '');
+    email = COALESCE(LOWER(BTRIM(email)), ''),
+    role = CASE WHEN LOWER(BTRIM(role)) = 'staff' THEN 'employee' ELSE LOWER(BTRIM(role)) END;
 
 DO $$
 DECLARE

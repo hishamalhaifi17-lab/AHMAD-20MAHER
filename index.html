@@ -1614,7 +1614,7 @@
                 <th>اسم السائق</th>
                 <th>رقم السائق</th>
                 <th>المنشئ</th>
-                <th class="no-print">تعديل</th>
+                <th class="no-print">إجراءات</th>
               </tr>
             </thead>
             <tbody id="initialDeclarationsBody"></tbody>
@@ -1716,7 +1716,7 @@
                 <th>عدد القواطر</th>
                 <th>تفاصيل البنود (شجرة الحسابات)</th>
                 <th>الإجمالي</th>
-                <th class="no-print">تعديل</th>
+                <th class="no-print">إجراءات</th>
               </tr>
             </thead>
             <tbody id="finalDeclarationsBody"></tbody>
@@ -3295,12 +3295,34 @@
           <td>${creator ? creator.full_name : '-'}</td>
           <td class="no-print">
             ${allowed
-              ? `<button class="btn-soft btn-sm" onclick="editInitialDeclaration('${r.id}')">تعديل</button>`
+              ? `<button class="btn-soft btn-sm" onclick="editInitialDeclaration('${r.id}')">تعديل</button>
+                 <button class="btn-danger btn-sm" onclick="deleteInitialDeclaration(decodeURIComponent('${encodeURIComponent(r.id)}'))">حذف</button>`
               : `<span style="color:var(--text-muted); font-size:0.78rem;">استعراض فقط</span>`}
           </td>
         </tr>
       `;
     }).join('') || `<tr><td colspan="10" style="text-align:center;">لا توجد معلوميات أولية</td></tr>`;
+  }
+
+  async function deleteInitialDeclaration(id) {
+    const target = db.initialDeclarations.find(record => record.id === id);
+    if (!target || !canEditInitial(target)) return showToast('غير مسموح بحذف هذه المعلومية الأولية');
+    if (!window.confirm(`هل تريد حذف المعلومية الأولية للتاجر ${target.merchant_name}؟`)) return;
+    if (!sbClient) return showToast('تعذر الحذف؛ لا يوجد اتصال بـ Supabase');
+
+    try {
+      const { error } = await sbClient.from('acc_initial_declarations').delete().eq('id', id);
+      if (error) throw error;
+    } catch (error) {
+      return showToast(`تعذر حذف المعلومية الأولية: ${error.message || error}`);
+    }
+
+    db.initialDeclarations = db.initialDeclarations.filter(record => record.id !== id);
+    if (document.getElementById('editInitialId').value === id) resetInitialForm();
+    recordAuditLog('حذف', 'المعلوميات الأولية', `حذف معلومية التاجر ${target.merchant_name}`);
+    saveState();
+    renderInitialDeclarations();
+    showToast('تم حذف المعلومية الأولية');
   }
 
   function getPrinterName() {
@@ -4212,10 +4234,64 @@
           <td><strong>${fmt(calcFinalTotal(r))}</strong></td>
           <td class="no-print">
             <button class="btn-soft btn-sm" onclick="editFinalDeclaration('${r.id}')">تعديل</button>
+            ${isFullAdminOrGM()
+              ? `<button class="btn-danger btn-sm" onclick="deleteFinalDeclaration(decodeURIComponent('${encodeURIComponent(r.id)}'))">حذف</button>`
+              : ''}
           </td>
         </tr>
       `;
     }).join('') || `<tr><td colspan="10" style="text-align:center;">لا توجد معلوميات نهائية</td></tr>`;
+  }
+
+  async function deleteFinalDeclaration(id) {
+    if (!isFullAdminOrGM()) return showToast('حذف المعلوميات النهائية متاح لمسؤول النظام والمدير العام فقط');
+    const target = db.finalDeclarations.find(record => record.id === id);
+    if (!target) return;
+    if (!sbClient) return showToast('تعذر الحذف؛ لا يوجد اتصال بـ Supabase');
+
+    const clientTransactions = Array.isArray(db.clientTransactions) ? db.clientTransactions : [];
+    const linkedTransactions = clientTransactions.filter(transaction => transaction.final_declaration_id === id);
+    const confirmation = linkedTransactions.length
+      ? 'سيتم حذف المعلومية النهائية وحركة ترحيلها من حساب العميل. هل تريد المتابعة؟'
+      : 'هل تريد حذف هذه المعلومية النهائية؟';
+    if (!window.confirm(confirmation)) return;
+
+    try {
+      if (linkedTransactions.length) {
+        const { error: transactionError } = await sbClient
+          .from('acc_client_transactions')
+          .delete()
+          .eq('final_declaration_id', id);
+        if (transactionError) throw transactionError;
+      }
+
+      const { error: declarationError } = await sbClient
+        .from('acc_final_declarations')
+        .delete()
+        .eq('id', id);
+      if (declarationError) {
+        if (linkedTransactions.length) {
+          const { error: restoreError } = await sbClient
+            .from('acc_client_transactions')
+            .upsert(linkedTransactions, { onConflict: 'id' });
+          if (restoreError) {
+            throw new Error(`تعذر حذف المعلومية (${declarationError.message}) وفشلت استعادة حركة العميل (${restoreError.message})`);
+          }
+        }
+        throw declarationError;
+      }
+    } catch (error) {
+      return showToast(`تعذر حذف المعلومية النهائية: ${error.message || error}`);
+    }
+
+    db.finalDeclarations = db.finalDeclarations.filter(record => record.id !== id);
+    db.clientTransactions = clientTransactions.filter(transaction => transaction.final_declaration_id !== id);
+    if (document.getElementById('editFinalId').value === id) resetFinalForm();
+    recordAuditLog('حذف', 'المعلوميات النهائية', `حذف البيان رقم ${target.declaration_number}`);
+    saveState();
+    renderFinalDeclarations();
+    renderClientsSection();
+    showToast('تم حذف المعلومية النهائية وحركة حساب العميل');
   }
 
   function exportFinalExcel() {

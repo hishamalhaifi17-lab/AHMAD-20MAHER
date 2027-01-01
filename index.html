@@ -7827,8 +7827,12 @@
     const parentSel = document.getElementById('coaParentId');
     if (parentSel) {
       const prev = parentSel.value;
+      const editingId = document.getElementById('editCoaId')?.value || '';
+      const excludedParentIds = new Set([editingId, ...getCoaDescendantIds(editingId)]);
       parentSel.innerHTML = '<option value="">— حساب مستوى أول —</option>' +
-        db.chartOfAccounts.map(a => `<option value="${a.id}">${a.code} — ${a.name}</option>`).join('');
+        db.chartOfAccounts
+          .filter(account => !excludedParentIds.has(account.id))
+          .map(a => `<option value="${a.id}">${a.code} — ${a.name}</option>`).join('');
       if (prev && Array.from(parentSel.options).some(o => o.value === prev)) parentSel.value = prev;
     }
 
@@ -7843,6 +7847,24 @@
       const prevL = sel.value;
       sel.innerHTML = coaAccountOptionsHtml(prevL);
     });
+  }
+
+  function getCoaDescendantIds(accountId) {
+    if (!accountId) return [];
+    const descendants = new Set();
+    let foundNewDescendant = true;
+    while (foundNewDescendant) {
+      foundNewDescendant = false;
+      for (const account of db.chartOfAccounts) {
+        if (account.parent_id === accountId || descendants.has(account.parent_id)) {
+          if (!descendants.has(account.id)) {
+            descendants.add(account.id);
+            foundNewDescendant = true;
+          }
+        }
+      }
+    }
+    return [...descendants];
   }
 
   function saveCoaAccount() {
@@ -7861,15 +7883,24 @@
     if (!code || !name) {
       return showToast('يرجى إدخال رمز الحساب واسمه');
     }
-    if (db.chartOfAccounts.some(a => a.code === code && a.id !== id)) {
+    if (db.chartOfAccounts.some(a => String(a.code).trim().toLowerCase() === code.toLowerCase() && a.id !== id)) {
       return showToast('رمز الحساب مستخدم مسبقاً');
+    }
+    if (id && !db.chartOfAccounts.some(account => account.id === id)) {
+      return showToast('الحساب المراد تعديله غير موجود؛ حدّث الصفحة وحاول مجدداً');
+    }
+    if (parent_id) {
+      if (parent_id === id || getCoaDescendantIds(id).includes(parent_id)) {
+        return showToast('لا يمكن اختيار الحساب نفسه أو أحد حساباته الفرعية كحساب رئيسي');
+      }
+      if (!db.chartOfAccounts.some(account => account.id === parent_id)) {
+        return showToast('الحساب الرئيسي المحدد غير موجود؛ حدّث القائمة وحاول مجدداً');
+      }
     }
 
     if (id) {
       const idx = db.chartOfAccounts.findIndex(a => a.id === id);
-      if (idx !== -1) {
-        db.chartOfAccounts[idx] = { ...db.chartOfAccounts[idx], code, name, category, normal_side, parent_id, opening_balance };
-      }
+      db.chartOfAccounts[idx] = { ...db.chartOfAccounts[idx], code, name, category, normal_side, parent_id, opening_balance };
       showToast('تم تعديل الحساب في شجرة الحسابات');
     } else {
       db.chartOfAccounts.push({
@@ -7894,6 +7925,7 @@
     const a = db.chartOfAccounts.find(x => x.id === id);
     if (!a) return;
     document.getElementById('editCoaId').value = a.id;
+    populateCoaDropdowns();
     document.getElementById('coaCode').value = a.code;
     document.getElementById('coaName').value = a.name;
     document.getElementById('coaCategory').value = a.category || 'asset';
@@ -7913,7 +7945,11 @@
     if (used) {
       return showToast('لا يمكن حذف حساب يحتوي على قيود محاسبية مرحّلة');
     }
+    if (db.chartOfAccounts.some(account => account.parent_id === id)) {
+      return showToast('لا يمكن حذف حساب رئيسي مرتبط بحسابات فرعية؛ انقل الحسابات الفرعية أولاً');
+    }
     db.chartOfAccounts = db.chartOfAccounts.filter(a => a.id !== id);
+    if (document.getElementById('editCoaId').value === id) resetCoaForm();
     saveState();
     renderAllAccountingViews();
     showToast('تم حذف الحساب');

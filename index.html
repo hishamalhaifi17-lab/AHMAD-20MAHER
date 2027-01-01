@@ -3786,11 +3786,73 @@
 
   function sanitizePdfFileName(name) {
     const cleaned = String(name || 'report')
+      .replace(/\.pdf$/i, '')
       .replace(/[\/:*?"<>|]+/g, '_')
       .replace(/\s+/g, '_');
     const asciiSafe = cleaned.replace(/[^\x20-\x7E]/g, '').replace(/^_+|_+$/g, '');
-    const base = asciiSafe || 'accounting_report';
+    const baseCandidate = asciiSafe.replace(/^[._-]+|[._-]+$/g, '');
+    const base = baseCandidate || 'accounting_report';
     return base.toLowerCase().endsWith('.pdf') ? base : `${base}.pdf`;
+  }
+
+  function buildPdfPreviewFallback({ title, subtitle, headers, rows, summaryItems }) {
+    const headerHtml = (headers || []).map(header => `<th>${String(header ?? '')}</th>`).join('');
+    const rowHtml = (rows || []).map(row =>
+      `<tr>${row.map(value => `<td>${String(value ?? '')}</td>`).join('')}</tr>`
+    ).join('') || `<tr><td colspan="${Math.max(headers?.length || 1, 1)}" style="text-align:center;">لا توجد بيانات للعرض</td></tr>`;
+    const summaryHtml = (summaryItems || []).length
+      ? `<div class="report-sheet-summary">${summaryItems.map(item => `<span>${String(item)}</span>`).join('')}</div>`
+      : '';
+    return buildUnifiedReportHtml({
+      title: title || 'تقرير النظام',
+      subtitle: subtitle || '',
+      tableHtml: `<table><thead><tr>${headerHtml}</tr></thead><tbody>${rowHtml}</tbody></table>`,
+      summaryHtml
+    });
+  }
+
+  async function blobToBase64(blob) {
+    const buffer = await blob.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    const chunkSize = 0x8000;
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(binary);
+  }
+
+  async function tryNativePdfExport(pdfBlob, safeName) {
+    const capacitor = window.Capacitor;
+    const plugins = capacitor?.Plugins;
+    if (!plugins?.Filesystem) return false;
+
+    try {
+      const base64 = await blobToBase64(pdfBlob);
+      const result = await plugins.Filesystem.writeFile({
+        path: safeName,
+        data: base64,
+        directory: 'DOCUMENTS',
+        recursive: true
+      });
+      if (plugins.Share?.share) {
+        try {
+          await plugins.Share.share({
+            title: 'تقرير النظام المحاسبي',
+            text: safeName,
+            url: result?.uri,
+            dialogTitle: 'حفظ أو مشاركة تقرير PDF'
+          });
+        } catch (shareError) {
+          console.warn('PDF share fallback:', shareError);
+        }
+      }
+      showToast(`تم إنشاء ملف PDF: ${safeName}`);
+      return true;
+    } catch (error) {
+      console.warn('Native PDF export failed:', error);
+      return false;
+    }
   }
 
   async function downloadPdfReport({ fileName, title, subtitle, headers, rows, summaryItems, previewHtml }) {
@@ -3799,36 +3861,45 @@
       const logoImg = await loadOfficeLogoImage();
       const canvases = renderStructuredReportCanvases({ title, subtitle, headers, rows, summaryItems, logoImg });
       const pdfBlob = buildPdfFromCanvasPages(canvases);
-      const url = URL.createObjectURL(pdfBlob);
+      if (!pdfBlob || pdfBlob.size < 500) throw new Error('فشل إنشاء محتوى PDF');
+
       const safeName = sanitizePdfFileName(fileName);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = safeName;
-      a.rel = 'noopener';
-      a.style.display = 'none';
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(() => {
-        a.remove();
-      }, 250);
-      setTimeout(() => {
-        URL.revokeObjectURL(url);
-      }, 15000);
-      downloaded = true;
-      showToast(`تم تنزيل ملف PDF: ${safeName}`);
+      if (await tryNativePdfExport(pdfBlob, safeName)) {
+        downloaded = true;
+      }
+
+      if (!downloaded) {
+        const url = URL.createObjectURL(pdfBlob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = safeName;
+        a.rel = 'noopener';
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => a.remove(), 250);
+
+        const didNotTriggerBrowserDownload = /Mobi|Android/i.test(navigator.userAgent) &&
+          !window.Capacitor?.isNativePlatform();
+        if (didNotTriggerBrowserDownload) {
+          window.open(url, '_blank', 'noopener,noreferrer');
+        }
+        setTimeout(() => URL.revokeObjectURL(url), 15000);
+        downloaded = true;
+        showToast(`تم تنزيل ملف PDF: ${safeName}`);
+      }
     } catch (err) {
       console.error('PDF generation error:', err);
       showToast('تعذر تنزيل ملف PDF مباشرة؛ يمكنك الحفظ كـ PDF من نافذة الطباعة');
     }
 
-    if (previewHtml) {
-      const prevEl = document.getElementById('pdfPreviewContent');
-      const printEl = document.getElementById('printableReportArea');
-      const modalEl = document.getElementById('pdfPreviewModal');
-      if (prevEl) prevEl.innerHTML = previewHtml;
-      if (printEl) printEl.innerHTML = previewHtml;
-      if (modalEl && !downloaded) modalEl.classList.remove('hidden');
-    }
+    const fallbackPreview = previewHtml || buildPdfPreviewFallback({ title, subtitle, headers, rows, summaryItems });
+    const prevEl = document.getElementById('pdfPreviewContent');
+    const printEl = document.getElementById('printableReportArea');
+    const modalEl = document.getElementById('pdfPreviewModal');
+    if (prevEl) prevEl.innerHTML = fallbackPreview;
+    if (printEl) printEl.innerHTML = fallbackPreview;
+    if (modalEl && !downloaded) modalEl.classList.remove('hidden');
   }
 
   function printSettledCustodyPdf() {

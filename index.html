@@ -3858,17 +3858,23 @@
   async function downloadPdfReport({ fileName, title, subtitle, headers, rows, summaryItems, previewHtml }) {
     let downloaded = false;
     try {
-      const logoImg = await loadOfficeLogoImage();
-      const canvases = renderStructuredReportCanvases({ title, subtitle, headers, rows, summaryItems, logoImg });
-      const pdfBlob = buildPdfFromCanvasPages(canvases);
-      if (!pdfBlob || pdfBlob.size < 500) throw new Error('فشل إنشاء محتوى PDF');
-
       const safeName = sanitizePdfFileName(fileName);
-      if (await tryNativePdfExport(pdfBlob, safeName)) {
-        downloaded = true;
+      const isNativeApp = Boolean(window.Capacitor?.isNativePlatform?.());
+
+      if (isNativeApp) {
+        const logoImg = await loadOfficeLogoImage();
+        const canvases = renderStructuredReportCanvases({ title, subtitle, headers, rows, summaryItems, logoImg });
+        const pdfBlob = buildPdfFromCanvasPages(canvases);
+        if (!pdfBlob || pdfBlob.size < 500) throw new Error('فشل إنشاء محتوى PDF');
+        downloaded = await tryNativePdfExport(pdfBlob, safeName);
+        if (!downloaded) throw new Error('تعذر حفظ ملف PDF في التطبيق');
       }
 
       if (!downloaded) {
+        const logoImg = cachedLogoImg?.complete && cachedLogoImg.naturalWidth > 0 ? cachedLogoImg : null;
+        const canvases = renderStructuredReportCanvases({ title, subtitle, headers, rows, summaryItems, logoImg });
+        const pdfBlob = buildPdfFromCanvasPages(canvases);
+        if (!pdfBlob || pdfBlob.size < 500) throw new Error('فشل إنشاء محتوى PDF');
         const url = URL.createObjectURL(pdfBlob);
         const a = document.createElement('a');
         a.href = url;

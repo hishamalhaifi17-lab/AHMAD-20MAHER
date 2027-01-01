@@ -2634,6 +2634,12 @@
     return [...merged.values()];
   }
 
+  function clientRecordForSupabase(client) {
+    const record = { ...client };
+    delete record.updated_at;
+    return record;
+  }
+
   function loadState() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -2851,7 +2857,7 @@
     if (!sbClient) return;
     try {
       const results = await Promise.all([
-        sbClient.from('acc_clients').upsert(db.clients, { onConflict: 'id' }),
+        sbClient.from('acc_clients').upsert(db.clients.map(clientRecordForSupabase), { onConflict: 'id' }),
         sbClient.from('acc_custodies').upsert(db.custodies, { onConflict: 'id' }),
         sbClient.from('acc_custody_expenses').upsert(db.custodyExpenses, { onConflict: 'id' }),
         sbClient.from('acc_initial_declarations').upsert(db.initialDeclarations, { onConflict: 'id' }),
@@ -4805,7 +4811,6 @@
       phone,
       address,
       notes,
-      updated_at: new Date().toISOString().slice(0, 10)
     };
     recordAuditLog('تعديل', 'حسابات العملاء', `تعديل بيانات العميل: ${client_name}`);
     saveState();
@@ -10579,7 +10584,7 @@
             upserts.push(sbClient.from(table).upsert(arr, { onConflict: 'id' }));
           }
         };
-        pushTable('acc_clients', db.clients);
+        pushTable('acc_clients', db.clients.map(clientRecordForSupabase));
         pushTable('acc_custodies', db.custodies);
         pushTable('acc_custody_expenses', db.custodyExpenses);
         pushTable('acc_initial_declarations', db.initialDeclarations);

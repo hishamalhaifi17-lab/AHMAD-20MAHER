@@ -6440,32 +6440,70 @@
     if (!client) return;
     const fromStr = document.getElementById('detStmtFromDate')?.value || '';
     const toStr = document.getElementById('detStmtToDate')?.value || '';
-    const records = getFilteredClientFinalDeclarations(clientId, fromStr, toStr);
-    const built = getStructuredDetailedStatementRows(client, records);
+    const declarations = (db.finalDeclarations || []).filter(r => r.client_id === clientId);
+    const declarationsById = new Map(declarations.map(r => [r.id, r]));
+    const linkedDeclarationIds = new Set();
+    const movements = (db.clientTransactions || [])
+      .filter(t => t.client_id === clientId)
+      .map(t => {
+        const declaration = declarationsById.get(t.final_declaration_id);
+        if (declaration) linkedDeclarationIds.add(declaration.id);
+        return {
+          date: t.transaction_date || declaration?.declaration_date || '',
+          description: declaration
+            ? `معلومية نهائية رقم ${declaration.declaration_number || '-'} — ${declaration.port_name || '-'}`
+            : (t.notes || 'حركة حساب'),
+          debit: t.transaction_type === 'debit' ? Number(t.amount || 0) : 0,
+          credit: t.transaction_type === 'credit' ? Number(t.amount || 0) : 0
+        };
+      });
 
-    const rows = built.rows.map((r) => [
-      r.date,
-      r.clientName,
-      r.portName,
-      r.declNo,
-      String(r.trucks),
-      String(r.itemLabel || '').replace(/\n/g, ' — '),
-      String(r.details || '').replace(/\n/g, ' — '),
-      r.declFeesCell,
-      r.amountCell
-    ]);
+    declarations.forEach(r => {
+      if (linkedDeclarationIds.has(r.id)) return;
+      movements.push({
+        date: r.declaration_date || '',
+        description: `معلومية نهائية رقم ${r.declaration_number || '-'} — ${r.port_name || '-'}`,
+        debit: calcFinalTotal(r),
+        credit: 0
+      });
+    });
+
+    movements.sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    const openingBalance = fromStr
+      ? movements.filter(m => m.date && m.date < fromStr)
+        .reduce((balance, m) => balance + m.debit - m.credit, 0)
+      : 0;
+    const periodMovements = movements.filter(m =>
+      isDateInRangeExt(m.date, fromStr, toStr)
+    );
+    let balance = openingBalance;
+    let totalDebit = 0;
+    let totalCredit = 0;
+    const rows = periodMovements.map(m => {
+      totalDebit += m.debit;
+      totalCredit += m.credit;
+      balance += m.debit - m.credit;
+      return [
+        m.date || '-',
+        m.description,
+        m.debit ? fmt(m.debit) : '0.00',
+        m.credit ? fmt(m.credit) : '0.00',
+        fmt(balance)
+      ];
+    });
 
     const periodLabel = (fromStr || toStr) ? `من ${fromStr || 'البداية'} إلى ${toStr || 'النهاية'}` : 'كافة الفترات';
     downloadPdfReport({
       fileName: `كشف_تفصيلي_${client.client_name}.pdf`,
       title: `كشف حساب تفصيلي للعميل — ${client.client_name}`,
-      subtitle: `الفترة: ${periodLabel} | عدد البيانات: ${built.recordsCount}`,
-      headers: ['التاريخ', 'التاجر', 'المنفذ', 'رقم البيان', 'القواطر', 'البند / الوصف', 'التفاصيل', 'رسوم البيان', 'المبلغ'],
+      subtitle: `الفترة: ${periodLabel} | الرقم الضريبي: ${client.tax_number || '-'}`,
+      headers: ['التاريخ', 'البيان', 'مدين', 'دائن', 'الرصيد الجاري'],
       rows,
       summaryItems: [
-        `عدد البيانات: ${built.recordsCount}`,
-        `إجمالي البنود المفرّدة: ${fmt(built.totalExpensesOnly)}`,
-        `الإجمالي العام: ${fmt(built.totalGrandAmount)}`
+        `الرصيد الافتتاحي: ${fmt(openingBalance)}`,
+        `إجمالي المدين خلال الفترة: ${fmt(totalDebit)}`,
+        `إجمالي الدائن خلال الفترة: ${fmt(totalCredit)}`,
+        `الرصيد الختامي: ${fmt(balance)}`
       ]
     });
   }

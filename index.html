@@ -7102,10 +7102,20 @@
           name: 'السنة المالية ' + yr,
           start_date: yr + '-01-01',
           end_date: yr + '-12-31',
-          status: 'open'
+          status: 'open',
+          created_at: new Date().toISOString()
         }
       ];
     }
+    db.fiscalPeriods = normalizeFiscalPeriods(db.fiscalPeriods);
+  }
+
+  function normalizeFiscalPeriods(periods) {
+    const createdAt = new Date().toISOString();
+    return (Array.isArray(periods) ? periods : []).map(period => ({
+      ...period,
+      created_at: period?.created_at || createdAt
+    }));
   }
 
   function nextJournalNumber(vType) {
@@ -7980,7 +7990,8 @@
       name,
       start_date,
       end_date,
-      status: 'open'
+      status: 'open',
+      created_at: new Date().toISOString()
     });
     saveState();
     document.getElementById('periodNameInput').value = '';
@@ -8264,7 +8275,9 @@
       if (failed) throw failed.error;
       db.chartOfAccounts = mergeRemoteWithLocalRows(coaRes.data, db.chartOfAccounts);
       db.journalEntries = mergeRemoteWithLocalRows(jvRes.data, db.journalEntries);
-      db.fiscalPeriods = mergeRemoteWithLocalRows(fpRes.data, db.fiscalPeriods);
+      db.fiscalPeriods = normalizeFiscalPeriods(
+        mergeRemoteWithLocalRows(fpRes.data, db.fiscalPeriods)
+      );
 
       const upserts = [];
       if (Array.isArray(db.chartOfAccounts) && db.chartOfAccounts.length) {
@@ -8274,7 +8287,10 @@
         upserts.push(sbClient.from('acc_journal_entries').upsert(db.journalEntries, { onConflict: 'id' }));
       }
       if (Array.isArray(db.fiscalPeriods) && db.fiscalPeriods.length) {
-        upserts.push(sbClient.from('acc_fiscal_periods').upsert(db.fiscalPeriods, { onConflict: 'id' }));
+        upserts.push(sbClient.from('acc_fiscal_periods').upsert(
+          normalizeFiscalPeriods(db.fiscalPeriods),
+          { onConflict: 'id' }
+        ));
       }
       if (upserts.length) {
         const results = await Promise.all(upserts);
@@ -10510,7 +10526,7 @@
         pushTable('acc_exchanger_transactions', db.exchangerTransactions);
         pushTable('acc_chart_of_accounts', db.chartOfAccounts);
         pushTable('acc_journal_entries', db.journalEntries);
-        pushTable('acc_fiscal_periods', db.fiscalPeriods);
+        pushTable('acc_fiscal_periods', normalizeFiscalPeriods(db.fiscalPeriods));
         if (Array.isArray(db.customsPorts) && db.customsPorts.length) {
           pushTable('acc_ports', db.customsPorts.map(p => ({
             id: String(p.id),

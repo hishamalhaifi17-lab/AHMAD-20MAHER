@@ -7091,6 +7091,21 @@
     if (!Array.isArray(db.chartOfAccounts) || !db.chartOfAccounts.length) {
       db.chartOfAccounts = DEFAULT_COA.map(x => ({ ...x }));
     }
+    db.chartOfAccounts.forEach(acc => {
+      if (String(acc.code || '').startsWith('110') && acc.code !== '1100') {
+        acc.category = 'asset';
+        acc.normal_side = 'debit';
+        acc.parent_id = 'coa_1100';
+      }
+    });
+    if (Array.isArray(db.coaAccounts) && db.coaAccounts.length) {
+      db.coaAccounts.forEach(acc => {
+        if (!db.chartOfAccounts.some(existing => existing.id === acc.id || existing.code === acc.code)) {
+          db.chartOfAccounts.push({ ...acc, parent_id: String(acc.code || '').startsWith('110') ? 'coa_1100' : (acc.parent_id || '') });
+        }
+      });
+    }
+    db.coaAccounts = db.chartOfAccounts.map(acc => ({ ...acc }));
     if (!Array.isArray(db.journalEntries)) {
       db.journalEntries = [];
     }
@@ -8383,6 +8398,47 @@
     const dInp = document.getElementById('journalEntryDate');
     if (dInp && !dInp.value) dInp.value = new Date().toISOString().slice(0, 10);
   });
+
+  window.ensureAccountingCollections = ensureAccountingCollections;
+  window.nextJournalNumber = nextJournalNumber;
+  window.populateCoaDropdowns = populateCoaDropdowns;
+  window.populateJournalLinkingDropdowns = populateJournalLinkingDropdowns;
+  window.coaAccountOptionsHtml = coaAccountOptionsHtml;
+  window.addJournalLineRow = addJournalLineRow;
+  window.removeJournalLineRow = removeJournalLineRow;
+  window.recalcJournalTotals = recalcJournalTotals;
+  window.onJournalVoucherTypeChange = onJournalVoucherTypeChange;
+  window.applyJournalShortcutAccount = applyJournalShortcutAccount;
+  window.resetJournalForm = resetJournalForm;
+  window.saveJournalEntry = saveJournalEntry;
+  window.editJournalEntry = editJournalEntry;
+  window.deleteJournalEntry = deleteJournalEntry;
+  window.clearJournalFilter = clearJournalFilter;
+  window.renderJournalSection = renderJournalSection;
+  window.exportJournalExcel = exportJournalExcel;
+  window.onCoaCategoryChange = onCoaCategoryChange;
+  window.saveCoaAccount = saveCoaAccount;
+  window.editCoaAccount = editCoaAccount;
+  window.deleteCoaAccount = deleteCoaAccount;
+  window.resetCoaForm = resetCoaForm;
+  window.restoreDefaultCoaAccounts = restoreDefaultCoaAccounts;
+  window.renderCoaSection = renderCoaSection;
+  window.exportCoaExcel = exportCoaExcel;
+  window.clearTbFilter = clearTbFilter;
+  window.clearGlFilter = clearGlFilter;
+  window.renderLedgerAndTrialBalance = renderLedgerAndTrialBalance;
+  window.exportTrialBalanceExcel = exportTrialBalanceExcel;
+  window.exportGeneralLedgerExcel = exportGeneralLedgerExcel;
+  window.clearFsFilter = clearFsFilter;
+  window.renderFinancialStatementsSection = renderFinancialStatementsSection;
+  window.exportFinancialStatementsExcel = exportFinancialStatementsExcel;
+  window.addFiscalPeriod = addFiscalPeriod;
+  window.toggleFiscalPeriodStatus = toggleFiscalPeriodStatus;
+  window.generateOpeningBalancesEntry = generateOpeningBalancesEntry;
+  window.closeFiscalYearToEquity = closeFiscalYearToEquity;
+  window.renderFiscalPeriodsSection = renderFiscalPeriodsSection;
+  window.exportAccountingReportPdf = exportAccountingReportPdf;
+  window.renderAllAccountingViews = renderAllAccountingViews;
 })();
 </script>
 
@@ -9201,13 +9257,17 @@
   // ربط المعلومية النهائية بشجرة الحسابات والأنظمة المحاسبية والصحية
   // =========================================================================
   function ensureHealthAndClearanceCoaAccounts() {
-    if (!Array.isArray(db.coaAccounts)) {
-      db.coaAccounts = [];
+    if (typeof ensureAccountingCollections === 'function') {
+      ensureAccountingCollections();
     }
+    if (!Array.isArray(db.chartOfAccounts) || !db.chartOfAccounts.length) {
+      db.chartOfAccounts = [];
+    }
+    if (!Array.isArray(db.coaAccounts)) db.coaAccounts = [];
 
     const standardAccounts = [
       { id: 'coa_1101', code: '1101', name: 'الصندوق الرئيسي', category: 'asset', normal_side: 'debit', opening_balance: 0 },
-      { id: 'coa_1102', code: '1102', name: 'الذمم المدينة — حسابات العملاء (التجار)', category: 'asset', normal_side: 'debit', opening_balance: 0 },
+      { id: 'coa_1102', code: '1102', name: 'البنوك والحسابات الجارية', category: 'asset', normal_side: 'debit', opening_balance: 0 },
       { id: 'coa_1103', code: '1103', name: 'عهد الموظفين والمخلصين', category: 'asset', normal_side: 'debit', opening_balance: 0 },
       { id: 'coa_2101', code: '2101', name: 'التزامات الرسوم الجمركية والهيئات النظامية والصحية', category: 'liability', normal_side: 'credit', opening_balance: 0 },
       { id: 'coa_2102', code: '2102', name: 'مستحقات الحجر الصحي والرقابة الصحية والفحوصات', category: 'liability', normal_side: 'credit', opening_balance: 0 },
@@ -9221,11 +9281,20 @@
     ];
 
     standardAccounts.forEach(acc => {
-      const exists = db.coaAccounts.some(a => a.code === acc.code || a.id === acc.id);
-      if (!exists) {
-        db.coaAccounts.push(acc);
+      const exists = db.chartOfAccounts.some(a => a.code === acc.code || a.id === acc.id);
+      if (!exists) db.chartOfAccounts.push({
+        ...acc,
+        parent_id: String(acc.code).startsWith('110') ? 'coa_1100' : (acc.parent_id || '')
+      });
+    });
+    db.chartOfAccounts.forEach(acc => {
+      if (String(acc.code || '').startsWith('110') && acc.code !== '1100') {
+        acc.category = 'asset';
+        acc.normal_side = 'debit';
+        acc.parent_id = 'coa_1100';
       }
     });
+    db.coaAccounts = db.chartOfAccounts.map(acc => ({ ...acc }));
   }
 
   function getCoaAccountByIdOrCode(idOrCode) {
@@ -9327,7 +9396,7 @@
     const otherItems = Array.isArray(rec.other_fees_items) ? rec.other_fees_items : [];
     const fallbackOtherFees = Number(rec.other_fees || 0);
 
-    const receivablesAccId = 'coa_1102';
+    const receivablesAccId = 'coa_1103';
     const declFeesAccId = rec.decl_fees_account_id || document.getElementById('finalDeclFeesAccountId')?.value || 'coa_2101';
     const clearanceAccId = rec.clearance_account_id || document.getElementById('finalClearanceAccountId')?.value || 'coa_4101';
     const defaultOtherAccId = rec.other_fees_account_id || document.getElementById('finalOtherFeesAccountId')?.value || 'coa_2102';

@@ -2812,7 +2812,10 @@
     return recordForSupabase(entry, [
       'id', 'entry_no', 'voucher_type', 'entry_date', 'linked_client_id', 'linked_exchanger_id',
       'description', 'lines', 'total_debit', 'total_credit', 'status', 'created_by', 'created_at'
-    ]);
+    ], {
+      linked_client_id: entry.client_id,
+      linked_exchanger_id: entry.exchanger_id
+    });
   }
 
   function fiscalPeriodRecordForSupabase(period) {
@@ -8585,68 +8588,14 @@
     renderFiscalPeriodsSection();
   }
 
-  // ربط الجداول المحاسبية مع Supabase (pullFromSupabase و syncToSupabaseIfConnected)
-  async function syncAccountingTablesWithSupabase() {
-    if (typeof sbClient === 'undefined' || !sbClient || typeof db === 'undefined') return;
-    try {
-      const [coaRes, jvRes, fpRes] = await Promise.all([
-        sbClient.from('acc_chart_of_accounts').select('*'),
-        sbClient.from('acc_journal_entries').select('*'),
-        sbClient.from('acc_fiscal_periods').select('*')
-      ]);
-      const failed = [coaRes, jvRes, fpRes].find(result => result.error);
-      if (failed) throw failed.error;
-      db.chartOfAccounts = mergeRemoteWithLocalRows(coaRes.data, db.chartOfAccounts);
-      db.journalEntries = mergeRemoteWithLocalRows(jvRes.data, db.journalEntries);
-      db.fiscalPeriods = normalizeFiscalPeriods(
-        mergeRemoteWithLocalRows(fpRes.data, db.fiscalPeriods)
-      );
-
-      const upserts = [];
-      if (Array.isArray(db.chartOfAccounts) && db.chartOfAccounts.length) {
-        upserts.push(sbClient.from('acc_chart_of_accounts').upsert(db.chartOfAccounts, { onConflict: 'id' }));
-      }
-      if (Array.isArray(db.journalEntries) && db.journalEntries.length) {
-        upserts.push(sbClient.from('acc_journal_entries').upsert(db.journalEntries, { onConflict: 'id' }));
-      }
-      if (Array.isArray(db.fiscalPeriods) && db.fiscalPeriods.length) {
-        upserts.push(sbClient.from('acc_fiscal_periods').upsert(
-          normalizeFiscalPeriods(db.fiscalPeriods),
-          { onConflict: 'id' }
-        ));
-      }
-      if (upserts.length) {
-        const results = await Promise.all(upserts);
-        const failed = results.find(result => result.error);
-        if (failed) throw failed.error;
-      }
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-      } catch (e) {
-        setConnectionStatus(`تعذر حفظ النسخة المحلية: ${e.message || e}`);
-      }
-    } catch (err) {
-      setConnectionStatus(`تعذر مزامنة الجداول المحاسبية: ${err.message || err}`);
-      throw err;
-    }
-  }
-
+  // الجداول المحاسبية تُحمّلها وتزامنها طبقة المزامنة الموحدة.
   if (typeof pullFromSupabase === 'function') {
     const _prevPullAcc = pullFromSupabase;
     pullFromSupabase = async function() {
       await _prevPullAcc.apply(this, arguments);
-      await syncAccountingTablesWithSupabase();
       if (typeof isAccountantOrHigher === 'function' && isAccountantOrHigher()) {
         renderAllAccountingViews();
       }
-    };
-  }
-
-  if (typeof syncToSupabaseIfConnected === 'function') {
-    const _prevSyncAcc = syncToSupabaseIfConnected;
-    syncToSupabaseIfConnected = async function() {
-      await _prevSyncAcc.apply(this, arguments);
-      await syncAccountingTablesWithSupabase();
     };
   }
 
@@ -9739,7 +9688,7 @@
       entry_no: entryNo,
       voucher_type: 'journal',
       entry_date: rec.declaration_date || new Date().toISOString().slice(0, 10),
-      client_id: rec.client_id,
+      linked_client_id: rec.client_id,
       reference_id: rec.id,
       description: `ترحيل معلومية نهائية رقم ${rec.declaration_number} — التاجر: ${clientName} — المنفذ: ${rec.port_name}`,
       status: 'posted',

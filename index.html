@@ -2619,28 +2619,236 @@
   }
 
   let db = loadState();
+  let cloudSyncQueue = Promise.resolve();
+  const PENDING_CLOUD_CHANGES_KEY = `${STORAGE_KEY}_pending_cloud_changes`;
 
-  function mergeRemoteWithLocalRows(remoteRows, localRows) {
+  function cloneJson(value) {
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  function loadPendingCloudChanges() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(PENDING_CLOUD_CHANGES_KEY) || '{}');
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch (error) {
+      console.error('تعذر استعادة التغييرات المعلقة للمزامنة:', error);
+      if (typeof showToast === 'function') {
+        showToast('تعذر استعادة قائمة المزامنة؛ البيانات المحلية لم تُحذف.');
+      }
+      return {};
+    }
+  }
+
+  let pendingCloudChanges = loadPendingCloudChanges();
+  let lastSavedDbSnapshot = cloneJson(db);
+  let cloudChangeRevision = 0;
+  hasPendingLocalCloudRows = Object.values(pendingCloudChanges).some(records => Object.keys(records).length);
+
+  function newCloudChangeMarker() {
+    cloudChangeRevision += 1;
+    return { pending: true, revision: `${Date.now()}-${cloudChangeRevision}` };
+  }
+
+  function persistPendingCloudChanges() {
+    localStorage.setItem(PENDING_CLOUD_CHANGES_KEY, JSON.stringify(pendingCloudChanges));
+  }
+
+  function trackLocalCloudChanges() {
+    const cloudCollections = [
+      'clients', 'custodies', 'custodyExpenses', 'initialDeclarations', 'finalDeclarations',
+      'clientTransactions', 'exchangers', 'exchangerTransactions', 'chartOfAccounts',
+      'journalEntries', 'fiscalPeriods', 'customsPorts'
+    ];
+
+    for (const collection of cloudCollections) {
+      const previousRows = Array.isArray(lastSavedDbSnapshot[collection])
+        ? lastSavedDbSnapshot[collection]
+        : [];
+      const currentRows = Array.isArray(db[collection]) ? db[collection] : [];
+      const previousById = new Map(previousRows.filter(row => row?.id != null).map(row => [String(row.id), row]));
+      const currentById = new Map(currentRows.filter(row => row?.id != null).map(row => [String(row.id), row]));
+      const changes = pendingCloudChanges[collection] || (pendingCloudChanges[collection] = {});
+
+      for (const [id, row] of currentById) {
+        if (!previousById.has(id) || JSON.stringify(previousById.get(id)) !== JSON.stringify(row)) {
+          changes[id] = newCloudChangeMarker();
+        }
+      }
+      for (const id of previousById.keys()) {
+        if (!currentById.has(id)) changes[id] = null;
+      }
+      if (!Object.keys(changes).length) delete pendingCloudChanges[collection];
+    }
+
+    persistPendingCloudChanges();
+    lastSavedDbSnapshot = cloneJson(db);
+    hasPendingLocalCloudRows = Object.values(pendingCloudChanges).some(records => Object.keys(records).length);
+  }
+
+  function clearSynchronizedCloudChanges(snapshot) {
+    for (const [collection, records] of Object.entries(snapshot)) {
+      const pending = pendingCloudChanges[collection];
+      if (!pending) continue;
+      for (const [id, record] of Object.entries(records)) {
+        if (Object.hasOwn(pending, id) && JSON.stringify(pending[id]) === JSON.stringify(record)) {
+          delete pending[id];
+        }
+      }
+      if (!Object.keys(pending).length) delete pendingCloudChanges[collection];
+    }
+    persistPendingCloudChanges();
+    hasPendingLocalCloudRows = Object.values(pendingCloudChanges).some(records => Object.keys(records).length);
+  }
+
+  function mergeRemoteWithLocalRows(remoteRows, localRows, collection) {
     const merged = new Map();
     for (const row of Array.isArray(remoteRows) ? remoteRows : []) {
       if (row && row.id != null) merged.set(String(row.id), row);
     }
+    const pending = collection ? (pendingCloudChanges[collection] || {}) : {};
+    for (const [id, record] of Object.entries(pending)) {
+      if (record === null) merged.delete(id);
+      hasPendingLocalCloudRows = true;
+    }
     for (const row of Array.isArray(localRows) ? localRows : []) {
-      if (row && row.id != null && !merged.has(String(row.id))) {
-        merged.set(String(row.id), row);
+      if (!row || row.id == null) continue;
+      const id = String(row.id);
+      if (Object.hasOwn(pending, id)) {
+        if (pending[id] !== null) merged.set(id, row);
+      } else if (!merged.has(id)) {
+        merged.set(id, row);
+        pending[id] = newCloudChangeMarker();
         hasPendingLocalCloudRows = true;
       }
     }
+    if (collection && Object.keys(pending).length) pendingCloudChanges[collection] = pending;
     return [...merged.values()];
   }
 
+  function recordForSupabase(row, fields, aliases = {}) {
+    return Object.fromEntries(fields.flatMap(field => {
+      const value = row[field] ?? aliases[field];
+      return value === undefined || value === null ? [] : [[field, value]];
+    }));
+  }
+
   function clientRecordForSupabase(client) {
-    const record = Object.fromEntries(
-      ['id', 'client_name', 'tax_number', 'phone', 'address', 'branch', 'currency', 'notes', 'created_at']
-        .filter(field => client[field] !== undefined && client[field] !== null)
-        .map(field => [field, client[field]])
-    );
-    return record;
+    return recordForSupabase(client, [
+      'id', 'client_name', 'tax_number', 'phone', 'address', 'branch', 'currency', 'notes', 'created_at'
+    ]);
+  }
+
+  function custodyRecordForSupabase(custody) {
+    return recordForSupabase(custody, [
+      'id', 'employee_id', 'employee_name', 'declaration_number', 'port_name', 'amount',
+      'currency', 'exchange_rate', 'custody_date', 'status', 'notes', 'created_by', 'created_at'
+    ], {
+      custody_date: custody.issued_date || custody.custody_date || new Date().toISOString().slice(0, 10),
+      notes: custody.description,
+      created_by: custody.issued_by
+    });
+  }
+
+  function custodyExpenseRecordForSupabase(expense) {
+    return recordForSupabase(expense, [
+      'id', 'custody_id', 'employee_id', 'expense_amount', 'expense_description', 'expense_date',
+      'attachment_data', 'attachment_name', 'created_at'
+    ]);
+  }
+
+  function initialDeclarationRecordForSupabase(declaration) {
+    return recordForSupabase(declaration, [
+      'id', 'merchant_name', 'beneficiary', 'truck_number', 'item_type', 'customs_port',
+      'customs_fees', 'driver_name', 'driver_phone', 'declaration_date', 'status', 'notes',
+      'created_by', 'created_at'
+    ]);
+  }
+
+  function finalDeclarationRecordForSupabase(declaration) {
+    return recordForSupabase(declaration, [
+      'id', 'client_id', 'port_name', 'declaration_number', 'policy_no', 'trucks_count',
+      'declaration_date', 'total_declaration_fees', 'other_fees', 'clearance_fees',
+      'other_fees_items', 'notes', 'created_by', 'created_at'
+    ]);
+  }
+
+  function clientTransactionRecordForSupabase(transaction) {
+    return recordForSupabase(transaction, [
+      'id', 'client_id', 'final_declaration_id', 'transaction_type', 'amount', 'currency',
+      'exchange_rate', 'original_amount', 'declaration_number', 'notes', 'attachment_data',
+      'attachment_name', 'transaction_date', 'created_at'
+    ], {
+      declaration_number: transaction.policy_no
+    });
+  }
+
+  function exchangerRecordForSupabase(exchanger) {
+    const name = String(exchanger.name || exchanger.exchanger_name || '').trim() || 'صرافة';
+    return recordForSupabase({
+      ...exchanger,
+      id: String(exchanger.id),
+      name,
+      exchanger_name: name,
+      currency: exchanger.currency || 'YER'
+    }, [
+      'id', 'name', 'exchanger_name', 'phone', 'branch', 'currency', 'notes', 'created_at'
+    ]);
+  }
+
+  function exchangerTransactionRecordForSupabase(transaction) {
+    return recordForSupabase(transaction, [
+      'id', 'exchanger_id', 'transaction_type', 'amount', 'raw_amount', 'currency',
+      'exchange_rate', 'ref_no', 'notes', 'tx_date', 'created_at'
+    ]);
+  }
+
+  function chartAccountRecordForSupabase(account) {
+    return recordForSupabase(account, [
+      'id', 'code', 'name', 'category', 'normal_side', 'parent_id', 'opening_balance', 'created_at'
+    ]);
+  }
+
+  function journalEntryRecordForSupabase(entry) {
+    return recordForSupabase(entry, [
+      'id', 'entry_no', 'voucher_type', 'entry_date', 'linked_client_id', 'linked_exchanger_id',
+      'description', 'lines', 'total_debit', 'total_credit', 'status', 'created_by', 'created_at'
+    ]);
+  }
+
+  function fiscalPeriodRecordForSupabase(period) {
+    return recordForSupabase(period, [
+      'id', 'name', 'start_date', 'end_date', 'status', 'closed_at', 'notes', 'created_at'
+    ]);
+  }
+
+  function portRecordForSupabase(port) {
+    return recordForSupabase({
+      id: String(port.id),
+      port_code: String(port.code || ''),
+      port_name: String(port.name_ar || ''),
+      region: String(port.port_type || 'جمركي'),
+      is_active: port.is_active !== false
+    }, ['id', 'port_code', 'port_name', 'region', 'is_active', 'created_at']);
+  }
+
+  const CLOUD_SYNC_COLLECTIONS = [
+    { key: 'clients', table: 'acc_clients', serialize: clientRecordForSupabase },
+    { key: 'custodies', table: 'acc_custodies', serialize: custodyRecordForSupabase },
+    { key: 'custodyExpenses', table: 'acc_custody_expenses', serialize: custodyExpenseRecordForSupabase },
+    { key: 'initialDeclarations', table: 'acc_initial_declarations', serialize: initialDeclarationRecordForSupabase },
+    { key: 'finalDeclarations', table: 'acc_final_declarations', serialize: finalDeclarationRecordForSupabase },
+    { key: 'clientTransactions', table: 'acc_client_transactions', serialize: clientTransactionRecordForSupabase },
+    { key: 'exchangers', table: 'acc_exchangers', serialize: exchangerRecordForSupabase },
+    { key: 'exchangerTransactions', table: 'acc_exchanger_transactions', serialize: exchangerTransactionRecordForSupabase },
+    { key: 'chartOfAccounts', table: 'acc_chart_of_accounts', serialize: chartAccountRecordForSupabase },
+    { key: 'journalEntries', table: 'acc_journal_entries', serialize: journalEntryRecordForSupabase },
+    { key: 'fiscalPeriods', table: 'acc_fiscal_periods', serialize: fiscalPeriodRecordForSupabase },
+    { key: 'customsPorts', table: 'acc_ports', serialize: portRecordForSupabase }
+  ];
+
+  function refreshSavedDbSnapshot() {
+    persistPendingCloudChanges();
+    lastSavedDbSnapshot = cloneJson(db);
   }
 
   function loadState() {
@@ -2674,6 +2882,7 @@
   function saveState({ syncCloud = true } = {}) {
     let savedLocally = false;
     try {
+      trackLocalCloudChanges();
       localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
       savedLocally = true;
     } catch (e) {
@@ -2681,14 +2890,18 @@
       showToast('تعذر حفظ البيانات على هذا الجهاز؛ تحقق من مساحة التخزين.');
     }
     if (syncCloud) {
-      syncToSupabaseIfConnected().catch(error => {
+      const syncTask = cloudSyncQueue.catch(() => {}).then(() => syncToSupabaseIfConnected());
+      cloudSyncQueue = syncTask;
+      syncTask.catch(error => {
         const message = error.message || error;
         setConnectionStatus(`تعذرت مزامنة البيانات: ${message}`);
         showToast(savedLocally
           ? `تعذر حفظ البيانات في Supabase؛ بقيت على هذا الجهاز. ${message}`
           : `تعذر حفظ البيانات: ${message}`);
       });
+      return syncTask;
     }
+    return Promise.resolve();
   }
 
   function showToast(msg) {
@@ -2800,7 +3013,8 @@
     if (hasPendingLocalCloudRows) {
       try {
         await syncToSupabaseIfConnected();
-        hasPendingLocalCloudRows = false;
+        hasPendingLocalCloudRows = Object.values(pendingCloudChanges)
+          .some(records => Object.keys(records).length);
       } catch (error) {
         pendingSyncError = `تعذر رفع السجلات المحفوظة محليًا إلى Supabase: ${error.message || error}`;
       }
@@ -2831,26 +3045,40 @@
   async function pullFromSupabase() {
     if (!sbClient) return;
     try {
-      const [uRes, cRes, cuRes, ceRes, idRes, fdRes, ctRes] = await Promise.all([
+      const [uRes, cRes, cuRes, ceRes, idRes, fdRes, ctRes, coaRes, jvRes, fpRes] = await Promise.all([
         sbClient.from('acc_users').select('*'),
         sbClient.from('acc_clients').select('*'),
         sbClient.from('acc_custodies').select('*'),
         sbClient.from('acc_custody_expenses').select('*'),
         sbClient.from('acc_initial_declarations').select('*'),
         sbClient.from('acc_final_declarations').select('*'),
-        sbClient.from('acc_client_transactions').select('*')
+        sbClient.from('acc_client_transactions').select('*'),
+        sbClient.from('acc_chart_of_accounts').select('*'),
+        sbClient.from('acc_journal_entries').select('*'),
+        sbClient.from('acc_fiscal_periods').select('*')
       ]);
-      const failed = [uRes, cRes, cuRes, ceRes, idRes, fdRes, ctRes].find(result => result.error);
+      const failed = [uRes, cRes, cuRes, ceRes, idRes, fdRes, ctRes, coaRes, jvRes, fpRes]
+        .find(result => result.error);
       if (failed) throw failed.error;
       if (uRes.data) db.users = uRes.data;
-      db.clients = mergeRemoteWithLocalRows(cRes.data, db.clients);
-      db.custodies = mergeRemoteWithLocalRows(cuRes.data, db.custodies);
-      db.custodyExpenses = mergeRemoteWithLocalRows(ceRes.data, db.custodyExpenses);
-      db.initialDeclarations = mergeRemoteWithLocalRows(idRes.data, db.initialDeclarations);
-      db.finalDeclarations = mergeRemoteWithLocalRows(fdRes.data, db.finalDeclarations);
-      db.clientTransactions = mergeRemoteWithLocalRows(ctRes.data, db.clientTransactions);
+      db.clients = mergeRemoteWithLocalRows(cRes.data, db.clients, 'clients');
+      const remoteCustodies = (cuRes.data || []).map(custody => ({
+        ...custody,
+        issued_date: custody.issued_date || custody.custody_date,
+        description: custody.description || custody.notes,
+        issued_by: custody.issued_by || custody.created_by
+      }));
+      db.custodies = mergeRemoteWithLocalRows(remoteCustodies, db.custodies, 'custodies');
+      db.custodyExpenses = mergeRemoteWithLocalRows(ceRes.data, db.custodyExpenses, 'custodyExpenses');
+      db.initialDeclarations = mergeRemoteWithLocalRows(idRes.data, db.initialDeclarations, 'initialDeclarations');
+      db.finalDeclarations = mergeRemoteWithLocalRows(fdRes.data, db.finalDeclarations, 'finalDeclarations');
+      db.clientTransactions = mergeRemoteWithLocalRows(ctRes.data, db.clientTransactions, 'clientTransactions');
+      db.chartOfAccounts = mergeRemoteWithLocalRows(coaRes.data, db.chartOfAccounts, 'chartOfAccounts');
+      db.journalEntries = mergeRemoteWithLocalRows(jvRes.data, db.journalEntries, 'journalEntries');
+      db.fiscalPeriods = mergeRemoteWithLocalRows(fpRes.data, db.fiscalPeriods, 'fiscalPeriods');
 
       localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+      refreshSavedDbSnapshot();
       if (currentUser) renderAll();
     } catch (e) {
       setConnectionStatus(`فشل تحميل البيانات من Supabase: ${e.message || e}`);
@@ -2861,33 +3089,51 @@
   async function syncToSupabaseIfConnected() {
     if (!sbClient) return;
     try {
-      const operations = [
-        ['acc_clients', sbClient.from('acc_clients').upsert(db.clients.map(clientRecordForSupabase), { onConflict: 'id' })],
-        ['acc_custodies', sbClient.from('acc_custodies').upsert(db.custodies, { onConflict: 'id' })],
-        ['acc_custody_expenses', sbClient.from('acc_custody_expenses').upsert(db.custodyExpenses, { onConflict: 'id' })],
-        ['acc_initial_declarations', sbClient.from('acc_initial_declarations').upsert(db.initialDeclarations, { onConflict: 'id' })],
-        ['acc_final_declarations', sbClient.from('acc_final_declarations').upsert(db.finalDeclarations, { onConflict: 'id' })],
-        ['acc_client_transactions', sbClient.from('acc_client_transactions').upsert(db.clientTransactions, { onConflict: 'id' })]
-      ];
-      const results = await Promise.all(operations.map(async ([table, operation]) => ({
+      const changesSnapshot = {};
+      const operations = [];
+      for (const { key, table, serialize } of CLOUD_SYNC_COLLECTIONS) {
+        const changes = pendingCloudChanges[key];
+        if (!changes || !Object.keys(changes).length) continue;
+        changesSnapshot[key] = cloneJson(changes);
+
+        const localRows = new Map(
+          (Array.isArray(db[key]) ? db[key] : [])
+            .filter(row => row?.id != null)
+            .map(row => [String(row.id), row])
+        );
+        const rows = Object.entries(changes)
+          .filter(([, change]) => change !== null)
+          .map(([id, change]) => {
+            const row = change === true || change?.pending === true ? localRows.get(id) : change;
+            if (!row || row.id == null) {
+              throw new Error(`${table}: تعذر العثور على السجل المحلي المعلّق (${id})`);
+            }
+            return serialize(row);
+          });
+        const deletedIds = Object.entries(changes)
+          .filter(([, row]) => row === null)
+          .map(([id]) => id);
+
+        if (rows.length) {
+          operations.push({
+            table,
+            operation: sbClient.from(table).upsert(rows, { onConflict: 'id' })
+          });
+        }
+        if (deletedIds.length) {
+          operations.push({
+            table,
+            operation: sbClient.from(table).delete().in('id', deletedIds)
+          });
+        }
+      }
+      const results = await Promise.all(operations.map(async ({ table, operation }) => ({
         table,
         ...(await operation)
       })));
       const failed = results.find(result => result.error);
       if (failed) throw new Error(`${failed.table}: ${failed.error.message}`);
-      if (Array.isArray(db.customsPorts) && db.customsPorts.length) {
-        const { error } = await sbClient.from('acc_ports').upsert(
-          db.customsPorts.map(port => ({
-            id: String(port.id),
-            port_code: String(port.code || ''),
-            port_name: String(port.name_ar || ''),
-            region: String(port.port_type || 'جمركي'),
-            is_active: true
-          })),
-          { onConflict: 'id' }
-        );
-        if (error) throw new Error(`acc_ports: ${error.message}`);
-      }
+      clearSynchronizedCloudChanges(changesSnapshot);
     } catch (e) {
       setConnectionStatus(`فشل حفظ البيانات في Supabase: ${e.message || e}`);
       throw e;
@@ -5993,8 +6239,9 @@
             port_type: row.region || 'جمركي',
             notes: ''
           }));
-          db.customsPorts = mergeRemoteWithLocalRows(remotePorts, db.customsPorts);
+          db.customsPorts = mergeRemoteWithLocalRows(remotePorts, db.customsPorts, 'customsPorts');
           localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+          refreshSavedDbSnapshot();
           convertPortInputsToSelectsExt();
         }
       } catch (e) {
@@ -7023,17 +7270,18 @@
             const nm = String(e.name || e.exchanger_name || '').trim();
             return { ...e, name: nm, exchanger_name: nm };
           });
-          db.exchangers = mergeRemoteWithLocalRows(remoteExchangers, db.exchangers);
+          db.exchangers = mergeRemoteWithLocalRows(remoteExchangers, db.exchangers, 'exchangers');
         }
         if (Array.isArray(txRes.data)) {
           const remoteTransactions = txRes.data.map(t => ({
             ...t,
             tx_date: t.tx_date || (t.created_at ? String(t.created_at).slice(0, 10) : new Date().toISOString().slice(0, 10))
           }));
-          db.exchangerTransactions = mergeRemoteWithLocalRows(remoteTransactions, db.exchangerTransactions);
+          db.exchangerTransactions = mergeRemoteWithLocalRows(remoteTransactions, db.exchangerTransactions, 'exchangerTransactions');
         }
         if (typeof STORAGE_KEY !== 'undefined') {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+          refreshSavedDbSnapshot();
         }
         if (typeof populateExchangerSelectsExt === 'function') populateExchangerSelectsExt();
         if (typeof renderExchangersSectionExt === 'function') renderExchangersSectionExt();
@@ -7043,52 +7291,11 @@
       }
     }
 
-    async function pushExchangersToSupabase() {
-      if (typeof sbClient === 'undefined' || !sbClient || typeof db === 'undefined') return;
-      try {
-        const tasks = [];
-        if (Array.isArray(db.exchangers) && db.exchangers.length) {
-          const normalizedEx = db.exchangers.map(e => {
-            const nm = String(e.name || e.exchanger_name || '').trim() || 'صرافة';
-            return {
-              id: String(e.id),
-              name: nm,
-              exchanger_name: nm,
-              phone: String(e.phone || ''),
-              branch: String(e.branch || ''),
-              currency: String(e.currency || 'YER'),
-              notes: String(e.notes || '')
-            };
-          });
-          tasks.push(sbClient.from('acc_exchangers').upsert(normalizedEx, { onConflict: 'id' }));
-        }
-        if (Array.isArray(db.exchangerTransactions) && db.exchangerTransactions.length) {
-          tasks.push(sbClient.from('acc_exchanger_transactions').upsert(db.exchangerTransactions, { onConflict: 'id' }));
-        }
-        if (tasks.length) {
-          const results = await Promise.all(tasks);
-          const failed = results.find(result => result.error);
-          if (failed) throw failed.error;
-        }
-      } catch (e) {
-        setConnectionStatus(`تعذر حفظ بيانات الصرافين: ${e.message || e}`);
-        throw e;
-      }
-    }
-
     if (typeof pullFromSupabase === 'function') {
       const _origPull = pullFromSupabase;
       pullFromSupabase = async function() {
         await _origPull();
         await pullExchangersFromSupabase();
-      };
-    }
-
-    if (typeof syncToSupabaseIfConnected === 'function') {
-      const _origSync = syncToSupabaseIfConnected;
-      syncToSupabaseIfConnected = async function() {
-        await _origSync();
-        await pushExchangersToSupabase();
       };
     }
 
@@ -10580,23 +10787,29 @@
         if (failed) throw failed.error;
 
         if (Array.isArray(uRes.data) && uRes.data.length) db.users = uRes.data;
-        db.clients = mergeRemoteWithLocalRows(cRes.data, db.clients);
-        db.custodies = mergeRemoteWithLocalRows(cuRes.data, db.custodies);
-        db.custodyExpenses = mergeRemoteWithLocalRows(ceRes.data, db.custodyExpenses);
-        db.initialDeclarations = mergeRemoteWithLocalRows(idRes.data, db.initialDeclarations);
-        db.finalDeclarations = mergeRemoteWithLocalRows(fdRes.data, db.finalDeclarations);
-        db.clientTransactions = mergeRemoteWithLocalRows(ctRes.data, db.clientTransactions);
+        db.clients = mergeRemoteWithLocalRows(cRes.data, db.clients, 'clients');
+        const remoteCustodies = (cuRes.data || []).map(custody => ({
+          ...custody,
+          issued_date: custody.issued_date || custody.custody_date,
+          description: custody.description || custody.notes,
+          issued_by: custody.issued_by || custody.created_by
+        }));
+        db.custodies = mergeRemoteWithLocalRows(remoteCustodies, db.custodies, 'custodies');
+        db.custodyExpenses = mergeRemoteWithLocalRows(ceRes.data, db.custodyExpenses, 'custodyExpenses');
+        db.initialDeclarations = mergeRemoteWithLocalRows(idRes.data, db.initialDeclarations, 'initialDeclarations');
+        db.finalDeclarations = mergeRemoteWithLocalRows(fdRes.data, db.finalDeclarations, 'finalDeclarations');
+        db.clientTransactions = mergeRemoteWithLocalRows(ctRes.data, db.clientTransactions, 'clientTransactions');
         if (Array.isArray(exRes.data)) {
           const remoteExchangers = exRes.data.map(e => {
             const nm = String(e.name || e.exchanger_name || '').trim();
             return { ...e, name: nm, exchanger_name: nm };
           });
-          db.exchangers = mergeRemoteWithLocalRows(remoteExchangers, db.exchangers);
+          db.exchangers = mergeRemoteWithLocalRows(remoteExchangers, db.exchangers, 'exchangers');
         }
-        db.exchangerTransactions = mergeRemoteWithLocalRows(extxRes.data, db.exchangerTransactions);
-        db.chartOfAccounts = mergeRemoteWithLocalRows(coaRes.data, db.chartOfAccounts);
-        db.journalEntries = mergeRemoteWithLocalRows(jvRes.data, db.journalEntries);
-        db.fiscalPeriods = mergeRemoteWithLocalRows(fpRes.data, db.fiscalPeriods);
+        db.exchangerTransactions = mergeRemoteWithLocalRows(extxRes.data, db.exchangerTransactions, 'exchangerTransactions');
+        db.chartOfAccounts = mergeRemoteWithLocalRows(coaRes.data, db.chartOfAccounts, 'chartOfAccounts');
+        db.journalEntries = mergeRemoteWithLocalRows(jvRes.data, db.journalEntries, 'journalEntries');
+        db.fiscalPeriods = mergeRemoteWithLocalRows(fpRes.data, db.fiscalPeriods, 'fiscalPeriods');
         if (Array.isArray(prtRes.data)) {
           const remotePorts = prtRes.data.map(row => ({
             id: row.id,
@@ -10605,10 +10818,11 @@
             port_type: row.region || 'جمركي',
             notes: ''
           }));
-          db.customsPorts = mergeRemoteWithLocalRows(remotePorts, db.customsPorts);
+          db.customsPorts = mergeRemoteWithLocalRows(remotePorts, db.customsPorts, 'customsPorts');
         }
         if (typeof STORAGE_KEY !== 'undefined') {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+          refreshSavedDbSnapshot();
         }
       }
 
@@ -10620,29 +10834,18 @@
           }
         };
         pushTable('acc_clients', db.clients.map(clientRecordForSupabase));
-        pushTable('acc_custodies', db.custodies);
-        pushTable('acc_custody_expenses', db.custodyExpenses);
-        pushTable('acc_initial_declarations', db.initialDeclarations);
-        pushTable('acc_final_declarations', db.finalDeclarations);
-        pushTable('acc_client_transactions', db.clientTransactions);
+        pushTable('acc_custodies', db.custodies.map(custodyRecordForSupabase));
+        pushTable('acc_custody_expenses', db.custodyExpenses.map(custodyExpenseRecordForSupabase));
+        pushTable('acc_initial_declarations', db.initialDeclarations.map(initialDeclarationRecordForSupabase));
+        pushTable('acc_final_declarations', db.finalDeclarations.map(finalDeclarationRecordForSupabase));
+        pushTable('acc_client_transactions', db.clientTransactions.map(clientTransactionRecordForSupabase));
         if (Array.isArray(db.exchangers) && db.exchangers.length) {
-          pushTable('acc_exchangers', db.exchangers.map(e => {
-            const nm = String(e.name || e.exchanger_name || '').trim();
-            return {
-              id: String(e.id),
-              name: nm,
-              exchanger_name: nm,
-              phone: String(e.phone || ''),
-              branch: String(e.branch || ''),
-              currency: String(e.currency || 'YER'),
-              notes: String(e.notes || '')
-            };
-          }));
+          pushTable('acc_exchangers', db.exchangers.map(exchangerRecordForSupabase));
         }
-        pushTable('acc_exchanger_transactions', db.exchangerTransactions);
-        pushTable('acc_chart_of_accounts', db.chartOfAccounts);
-        pushTable('acc_journal_entries', db.journalEntries);
-        pushTable('acc_fiscal_periods', normalizeFiscalPeriods(db.fiscalPeriods));
+        pushTable('acc_exchanger_transactions', db.exchangerTransactions.map(exchangerTransactionRecordForSupabase));
+        pushTable('acc_chart_of_accounts', db.chartOfAccounts.map(chartAccountRecordForSupabase));
+        pushTable('acc_journal_entries', db.journalEntries.map(journalEntryRecordForSupabase));
+        pushTable('acc_fiscal_periods', normalizeFiscalPeriods(db.fiscalPeriods).map(fiscalPeriodRecordForSupabase));
         if (Array.isArray(db.customsPorts) && db.customsPorts.length) {
           pushTable('acc_ports', db.customsPorts.map(p => ({
             id: String(p.id),

@@ -1740,7 +1740,7 @@
           </div>
         </div>
         <div style="margin-top:12px;">
-          <button class="btn-primary" onclick="addClient()">إضافة العميل</button>
+          <button class="btn-primary" id="addClientBtn" onclick="addClient()">إضافة العميل</button>
         </div>
       </div>
 
@@ -2635,8 +2635,11 @@
   }
 
   function clientRecordForSupabase(client) {
-    const record = { ...client };
-    delete record.updated_at;
+    const record = Object.fromEntries(
+      ['id', 'client_name', 'tax_number', 'phone', 'address', 'branch', 'currency', 'notes', 'created_at']
+        .filter(field => client[field] !== undefined && client[field] !== null)
+        .map(field => [field, client[field]])
+    );
     return record;
   }
 
@@ -2668,7 +2671,7 @@
     }
   }
 
-  function saveState() {
+  function saveState({ syncCloud = true } = {}) {
     let savedLocally = false;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
@@ -2677,13 +2680,15 @@
       setConnectionStatus(`تعذر حفظ النسخة المحلية: ${e.message || e}`);
       showToast('تعذر حفظ البيانات على هذا الجهاز؛ تحقق من مساحة التخزين.');
     }
-    syncToSupabaseIfConnected().catch(error => {
-      const message = error.message || error;
-      setConnectionStatus(`تعذرت مزامنة البيانات: ${message}`);
-      showToast(savedLocally
-        ? `تعذر حفظ البيانات في Supabase؛ بقيت على هذا الجهاز. ${message}`
-        : `تعذر حفظ البيانات: ${message}`);
-    });
+    if (syncCloud) {
+      syncToSupabaseIfConnected().catch(error => {
+        const message = error.message || error;
+        setConnectionStatus(`تعذرت مزامنة البيانات: ${message}`);
+        showToast(savedLocally
+          ? `تعذر حفظ البيانات في Supabase؛ بقيت على هذا الجهاز. ${message}`
+          : `تعذر حفظ البيانات: ${message}`);
+      });
+    }
   }
 
   function showToast(msg) {
@@ -2856,16 +2861,20 @@
   async function syncToSupabaseIfConnected() {
     if (!sbClient) return;
     try {
-      const results = await Promise.all([
-        sbClient.from('acc_clients').upsert(db.clients.map(clientRecordForSupabase), { onConflict: 'id' }),
-        sbClient.from('acc_custodies').upsert(db.custodies, { onConflict: 'id' }),
-        sbClient.from('acc_custody_expenses').upsert(db.custodyExpenses, { onConflict: 'id' }),
-        sbClient.from('acc_initial_declarations').upsert(db.initialDeclarations, { onConflict: 'id' }),
-        sbClient.from('acc_final_declarations').upsert(db.finalDeclarations, { onConflict: 'id' }),
-        sbClient.from('acc_client_transactions').upsert(db.clientTransactions, { onConflict: 'id' })
-      ]);
+      const operations = [
+        ['acc_clients', sbClient.from('acc_clients').upsert(db.clients.map(clientRecordForSupabase), { onConflict: 'id' })],
+        ['acc_custodies', sbClient.from('acc_custodies').upsert(db.custodies, { onConflict: 'id' })],
+        ['acc_custody_expenses', sbClient.from('acc_custody_expenses').upsert(db.custodyExpenses, { onConflict: 'id' })],
+        ['acc_initial_declarations', sbClient.from('acc_initial_declarations').upsert(db.initialDeclarations, { onConflict: 'id' })],
+        ['acc_final_declarations', sbClient.from('acc_final_declarations').upsert(db.finalDeclarations, { onConflict: 'id' })],
+        ['acc_client_transactions', sbClient.from('acc_client_transactions').upsert(db.clientTransactions, { onConflict: 'id' })]
+      ];
+      const results = await Promise.all(operations.map(async ([table, operation]) => ({
+        table,
+        ...(await operation)
+      })));
       const failed = results.find(result => result.error);
-      if (failed) throw failed.error;
+      if (failed) throw new Error(`${failed.table}: ${failed.error.message}`);
       if (Array.isArray(db.customsPorts) && db.customsPorts.length) {
         const { error } = await sbClient.from('acc_ports').upsert(
           db.customsPorts.map(port => ({
@@ -2877,7 +2886,7 @@
           })),
           { onConflict: 'id' }
         );
-        if (error) throw error;
+        if (error) throw new Error(`acc_ports: ${error.message}`);
       }
     } catch (e) {
       setConnectionStatus(`فشل حفظ البيانات في Supabase: ${e.message || e}`);
@@ -4318,21 +4327,47 @@
     exportArrayToExcel(rows, 'final_declarations');
   }
 
-  function addClient() {
+  async function addClient() {
     if (!isFullAdminOrGM()) {
       return showToast('متاح لمسؤول النظام والمدير العام فقط');
     }
+    const addButton = document.getElementById('addClientBtn');
+    if (addButton?.disabled) return;
     const client_name = document.getElementById('clientName').value.trim();
     const tax_number = document.getElementById('clientTax').value.trim();
     if (!client_name || !tax_number) return showToast('أدخل اسم العميل والرقم الضريبي');
 
-    db.clients.push({ id: 'c_' + Date.now(), client_name, tax_number });
-    saveState();
-    document.getElementById('clientName').value = '';
-    document.getElementById('clientTax').value = '';
-    populateClientSelect();
-    renderClientsSection();
-    showToast('تمت إضافة العميل');
+    const client = { id: 'c_' + Date.now(), client_name, tax_number };
+    if (addButton) {
+      addButton.disabled = true;
+      addButton.textContent = 'جارٍ حفظ العميل…';
+    }
+    try {
+      if (sbClient) {
+        const { error } = await sbClient
+          .from('acc_clients')
+          .upsert(clientRecordForSupabase(client), { onConflict: 'id' });
+        if (error) throw error;
+      }
+
+      db.clients.push(client);
+      saveState({ syncCloud: false });
+      document.getElementById('clientName').value = '';
+      document.getElementById('clientTax').value = '';
+      populateClientSelect();
+      renderClientsSection();
+      showToast(sbClient
+        ? 'تم حفظ العميل في Supabase بنجاح'
+        : 'تم حفظ العميل على الجهاز؛ ستتم مزامنته عند الاتصال بـ Supabase');
+    } catch (error) {
+      setConnectionStatus(`تعذر حفظ العميل في Supabase: ${error.message || error}`);
+      showToast(`تعذر حفظ العميل: ${error.message || error}`);
+    } finally {
+      if (addButton) {
+        addButton.disabled = false;
+        addButton.textContent = 'إضافة العميل';
+      }
+    }
   }
 
   function renderClientsSection() {
